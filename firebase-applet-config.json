@@ -1,0 +1,12 @@
+{
+  "projectId": "mrcustomizerapp",
+  "appId": "1:826507760393:web:9ae946a249b9ccea3ab9d8",
+  "apiKey": "AIzaSyBjwnABDdoVuIyUJO8B7FL10ryzJ4ZNbrQ",
+  "authDomain": "mrcustomizerapp.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-mrcustomizer-a0aad89e-8325-4501-9a46-ee71272f4be7",
+  "storageBucket": "mrcustomizerapp.firebasestorage.app",
+  "messagingSenderId": "826507760393",
+  "measurementId": "",
+  "oAuthClientId": "826507760393-i526tsr1qblpm9p1316d6t5864vs21tc.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

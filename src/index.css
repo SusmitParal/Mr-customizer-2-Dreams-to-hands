@@ -1,0 +1,106 @@
+@import "tailwindcss";
+
+:root {
+  --bg-primary: #F8F4EC; /* Warm Alabaster Linen */
+  --bg-secondary: #FFFDF9; /* Soft Ivory Card Surface */
+  --text-main: #231F1C; /* Deep Warm Espresso Charcoal */
+  --text-muted: #766B60; /* Refined Taupe Bronze */
+
+  /* Burnished Satin Copper Accents */
+  --accent-primary: #AD603D; /* Rich Burnished Copper */
+  --accent-highlight: #CE8966; /* Brushed Rose-Copper Highlight */
+  --accent-border: #7A3B21;  /* Deep Oxidized Copper */
+  --btn-text: #FFFBF7;
+  --border-main: #E5DDD0; /* Warm Parchment Hairline */
+}
+
+[data-theme="dark"] {
+  --bg-primary: #14110F; /* Obsidian Espresso */
+  --bg-secondary: #1E1916; /* Warm Charcoal Surface */
+  --text-main: #F7F2EA;
+  --text-muted: #A69A8D;
+
+  /* Dark Atelier Brushed Copper */
+  --accent-primary: #C87E59;
+  --accent-highlight: #DF9E7C;
+  --accent-border: #8B4A2C;
+  --btn-text: #FFFBF7;
+  --border-main: #302822;
+}
+
+@theme {
+  --color-bg-primary: var(--bg-primary);
+  --color-bg-secondary: var(--bg-secondary);
+  --color-text-main: var(--text-main);
+  --color-text-muted: var(--text-muted);
+  --color-brand-pink: var(--accent-primary); /* Mapping for backward compatibility */
+  --color-accent-primary: var(--accent-primary);
+  --color-accent-highlight: var(--accent-highlight);
+  --color-accent-border: var(--accent-border);
+  --color-btn-text: var(--btn-text);
+  --color-border-main: var(--border-main);
+}
+
+body {
+  background-color: var(--bg-primary);
+  color: var(--text-main);
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, var(--accent-highlight) 0%, var(--accent-primary) 48%, var(--accent-border) 100%);
+  color: var(--btn-text);
+  border: 1px solid color-mix(in srgb, var(--accent-border) 75%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 226, 0.34),
+    0 10px 24px -10px color-mix(in srgb, var(--accent-border) 55%, transparent);
+  font-weight: 700;
+  border-radius: 50px;
+  padding: 12px 24px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, filter 0.2s ease;
+}
+
+.btn-primary:hover {
+  filter: brightness(1.04);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 226, 0.42),
+    0 14px 28px -10px color-mix(in srgb, var(--accent-border) 68%, transparent);
+}
+
+.btn-primary:active {
+  transform: scale(0.98);
+}
+
+.copper-btn {
+  background: linear-gradient(135deg, var(--accent-highlight) 0%, var(--accent-primary) 50%, var(--accent-border) 100%);
+  color: var(--btn-text);
+  border: 1px solid color-mix(in srgb, var(--accent-border) 65%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 226, 0.32),
+    0 6px 14px -6px color-mix(in srgb, var(--accent-border) 48%, transparent);
+  transition: filter 0.2s ease, transform 0.15s ease, box-shadow 0.2s ease;
+}
+
+.copper-btn:hover {
+  filter: brightness(1.05);
+}
+
+.copper-sheen {
+  background: linear-gradient(115deg, var(--accent-highlight) 0%, var(--accent-primary) 46%, var(--accent-border) 100%);
+}
+
+.search-bar, .card-surface {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-main);
+  border-radius: 12px;
+}
+
+@layer utilities {
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}

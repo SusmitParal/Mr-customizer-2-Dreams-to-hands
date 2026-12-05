@@ -1,0 +1,160 @@
+{
+  "entities": {
+    "Product": {
+      "title": "Product",
+      "description": "Catalog item available for purchase or 3D customization",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name of the product",
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "description": "Product description",
+          "maxLength": 1000
+        },
+        "price": {
+          "type": "number",
+          "description": "Selling price in INR"
+        },
+        "image": {
+          "type": "string",
+          "description": "Primary product image URL",
+          "maxLength": 1000
+        },
+        "image_url": {
+          "type": "string",
+          "description": "Optional alternate image URL",
+          "maxLength": 1000
+        },
+        "category": {
+          "type": "string",
+          "description": "Product category shelf",
+          "maxLength": 80
+        },
+        "colors": {
+          "type": "array",
+          "description": "Available hex color variants"
+        },
+        "stock": {
+          "type": "number",
+          "description": "Available inventory count"
+        }
+      },
+      "required": ["name", "price", "image", "category", "stock"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile, preferences, wishlist, and active bag",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "description": "User display name",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "User email address",
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "description": "User phone number",
+          "maxLength": 32
+        },
+        "location": {
+          "type": "string",
+          "description": "Saved delivery location or coordinates",
+          "maxLength": 300
+        },
+        "currency": {
+          "type": "string",
+          "description": "Preferred display currency",
+          "maxLength": 20
+        },
+        "language": {
+          "type": "string",
+          "description": "Preferred UI language",
+          "maxLength": 40
+        },
+        "onboarded": {
+          "type": "boolean",
+          "description": "Whether onboarding flow is complete"
+        },
+        "wishlist": {
+          "type": "array",
+          "description": "Saved wishlist product IDs (max 100)"
+        },
+        "savedPayments": {
+          "type": "array",
+          "description": "Saved payment labels (max 20)"
+        },
+        "cart": {
+          "type": "array",
+          "description": "Active cart items (max 50)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
+        }
+      },
+      "required": ["updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Immutable customer order snapshot",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "items": {
+          "type": "array",
+          "description": "Ordered cart line items (1 to 50)"
+        },
+        "total": {
+          "type": "number",
+          "description": "Total order amount"
+        },
+        "deliveryLocation": {
+          "type": "string",
+          "description": "Delivery address or coordinates",
+          "maxLength": 300
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "processing", "shipped"],
+          "description": "Fulfillment status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["userId", "items", "total", "deliveryLocation", "status", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Publicly readable catalog products"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-only user profile, preferences, wishlist, and active cart"
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Owner-only immutable placed orders subcollection"
+    }
+  }
+}

@@ -1,0 +1,124 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        request.auth.token.phone_number != null
+      );
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly([
+          'fullName', 'email', 'phone', 'location',
+          'currency', 'language', 'onboarded',
+          'wishlist', 'savedPayments', 'cart', 'updatedAt'
+        ])
+        && data.updatedAt == request.time
+        && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('location' in data) || (data.location is string && data.location.size() <= 300))
+        && (!('currency' in data) || (data.currency is string && data.currency.size() <= 20))
+        && (!('language' in data) || (data.language is string && data.language.size() <= 40))
+        && (!('onboarded' in data) || data.onboarded is bool)
+        && (!('wishlist' in data) || (
+          data.wishlist is list
+          && data.wishlist.size() <= 100
+          && (data.wishlist.size() == 0 || data.wishlist[0] is string)
+        ))
+        && (!('savedPayments' in data) || (
+          data.savedPayments is list
+          && data.savedPayments.size() <= 20
+          && (data.savedPayments.size() == 0 || data.savedPayments[0] is string)
+        ))
+        && (!('cart' in data) || (
+          data.cart is list
+          && data.cart.size() <= 50
+          && (data.cart.size() == 0 || data.cart[0] is map)
+        ));
+    }
+
+    function isValidOrder(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'items', 'total', 'deliveryLocation', 'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'items', 'total', 'deliveryLocation', 'status', 'createdAt'
+        ])
+        && data.userId is string
+        && data.userId.size() <= 128
+        && data.userId == request.auth.uid
+        && data.userId == userId
+        && data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 50
+        && data.items[0] is map
+        && data.total is number
+        && data.total >= 0
+        && data.total <= 1000000
+        && data.deliveryLocation is string
+        && data.deliveryLocation.size() <= 300
+        && data.status == 'pending'
+        && data.createdAt == request.time;
+    }
+
+    // Publicly readable catalog products
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow write: if false;
+    }
+
+    // Owner-only user profile, preferences, wishlist, and active cart
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming());
+      allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'email', 'phone', 'location',
+          'currency', 'language', 'onboarded',
+          'wishlist', 'savedPayments', 'cart', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // Owner-only immutable orders subcollection
+      match /orders/{orderId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(orderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(orderId)
+          && isValidOrder(incoming(), userId);
+        allow update, delete: if false;
+      }
+    }
+  }
+}
