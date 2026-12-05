@@ -23,6 +23,9 @@ import {
   CreditCard,
   Plus,
   Trash2,
+  Settings,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Auth } from './Auth';
@@ -36,6 +39,7 @@ export interface ProfileUser {
   email?: string | null;
   phone?: string | null;
   fullName?: string;
+  coins?: number;
   location?: string;
   gender?: string;
   onboarded?: boolean;
@@ -48,6 +52,8 @@ interface ProfileAccountProps {
   orders?: Order[];
   wishlistCount: number;
   userLocation: string;
+  theme: 'light' | 'dark';
+  onSetTheme: (theme: 'light' | 'dark') => void;
   onBack: () => void;
   onRefreshUser: () => void;
   onOpenLocation: () => void;
@@ -63,6 +69,7 @@ type AccountSection =
   | 'saved'
   | 'help'
   | 'giftcards'
+  | 'settings'
   | 'about';
 
 const AtelierBlueprintArt: React.FC = () => (
@@ -88,6 +95,8 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   orders = [],
   wishlistCount,
   userLocation,
+  theme,
+  onSetTheme,
   onBack,
   onRefreshUser,
   onOpenLocation,
@@ -98,13 +107,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftName, setDraftName] = useState('');
   const [activeSection, setActiveSection] = useState<AccountSection>(null);
-  const [currency, setCurrency] = useState<string>(() => {
-    try {
-      return localStorage.getItem('mr_customizer_currency') || 'INR (₹)';
-    } catch {
-      return 'INR (₹)';
-    }
-  });
+  const rdsBalance = Math.max(0, Math.floor(user?.coins ?? 0));
   const [copiedReferral, setCopiedReferral] = useState(false);
   const [savedPayments, setSavedPayments] = useState<string[]>(() => {
     try {
@@ -156,18 +159,6 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       onUpdateName(trimmed);
     }
     setIsEditingName(false);
-  };
-
-  const handleSelectCurrency = (next: string) => {
-    setCurrency(next);
-    try {
-      localStorage.setItem('mr_customizer_currency', next);
-    } catch {
-      // Ignore storage error
-    }
-    if (auth.currentUser) {
-      void saveUserDocument(auth.currentUser.uid, { currency: next });
-    }
   };
 
   const handleAddPayment = () => {
@@ -222,6 +213,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       saved: 'Saved (Addresses & Payments)',
       help: 'Help centre',
       giftcards: 'Gift Cards',
+      settings: 'Settings',
       about: 'About us',
     };
 
@@ -276,7 +268,14 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                       <span className="text-text-muted">
                         {new Date(order.createdAt).toLocaleDateString()}
                       </span>
-                      <span className="font-black text-text-main text-sm">₹{order.total}</span>
+                      <div className="flex items-center gap-2">
+                        {typeof order.rdsUsed === 'number' && order.rdsUsed > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-accent-primary/12 text-accent-border text-[10px] font-black">
+                            -{order.rdsUsed} RDs
+                          </span>
+                        )}
+                        <span className="font-black text-text-main text-sm">₹{order.total}</span>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -307,17 +306,38 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
         )}
 
         {activeSection === 'currency' && (
-          <div className="rounded-2xl bg-bg-secondary border border-border-main/40 overflow-hidden divide-y divide-border-main/30 shadow-xs">
-            {['INR (₹)', 'USD ($)', 'EUR (€)', 'GBP (£)'].map((option) => (
-              <button
-                key={option}
-                onClick={() => handleSelectCurrency(option)}
-                className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-bg-primary/60 transition-colors"
-              >
-                <span className="text-sm font-bold text-text-main">{option}</span>
-                {currency === option && <Check className="w-4 h-4 text-accent-primary" />}
-              </button>
-            ))}
+          <div className="space-y-4">
+            <div className="relative rounded-[26px] border border-[#AD603D]/30 bg-gradient-to-br from-[#FFFDF9] via-[#FAF4EA] to-[#EFE2D0] overflow-hidden shadow-xs">
+              <div className="h-1.5 w-full copper-sheen" />
+              <div className="p-6 space-y-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#7A3B21]">
+                    App Currency • RDs
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-[#AD603D]/12 border border-[#AD603D]/25 text-[10px] font-black uppercase tracking-wider text-[#7A3B21]">
+                    1 RD = ₹1
+                  </span>
+                </div>
+
+                <div>
+                  <p className="text-4xl font-black tracking-tight text-[#231F1C]">
+                    {rdsBalance} <span className="text-xl text-[#AD603D]">RDs</span>
+                  </p>
+                  <p className="text-xs font-semibold text-[#766B60] mt-1">
+                    Available RDs credit balance (worth ₹{rdsBalance})
+                  </p>
+                </div>
+
+                <div className="rounded-2xl bg-white/80 border border-[#AD603D]/20 p-4 space-y-1.5">
+                  <p className="text-xs font-black uppercase tracking-wider text-[#7A3B21]">
+                    100% Usable at Once
+                  </p>
+                  <p className="text-xs text-[#766B60] leading-relaxed">
+                    You can redeem up to 100% of your RDs balance in a single order at checkout with no minimum spend.
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -428,6 +448,39 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
           </div>
         )}
 
+        {activeSection === 'settings' && (
+          <div className="rounded-2xl bg-bg-secondary border border-border-main/40 overflow-hidden divide-y divide-border-main/30 shadow-xs">
+            <button
+              type="button"
+              onClick={() => onSetTheme('light')}
+              className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-bg-primary/60 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <Sun className="w-5 h-5 text-accent-primary" />
+                <div>
+                  <span className="block text-sm font-bold text-text-main">Light Mode</span>
+                  <span className="block text-[11px] text-text-muted">Warm alabaster studio surface</span>
+                </div>
+              </div>
+              {theme === 'light' && <Check className="w-4 h-4 text-accent-primary" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => onSetTheme('dark')}
+              className="w-full px-5 py-4 flex items-center justify-between text-left hover:bg-bg-primary/60 transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <Moon className="w-5 h-5 text-accent-primary" />
+                <div>
+                  <span className="block text-sm font-bold text-text-main">Dark Mode</span>
+                  <span className="block text-[11px] text-text-muted">Obsidian espresso dark studio</span>
+                </div>
+              </div>
+              {theme === 'dark' && <Check className="w-4 h-4 text-accent-primary" />}
+            </button>
+          </div>
+        )}
+
         {activeSection === 'about' && (
           <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-5 space-y-3 shadow-xs">
             <h3 className="text-base font-black text-text-main uppercase tracking-wide">
@@ -453,7 +506,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   }[] = [
     { id: 'orders', label: 'Orders', subtitle: `${ordersCount}`, icon: ClipboardList },
     { id: 'refer', label: 'Refer and earn', icon: Users },
-    { id: 'currency', label: 'My Currency', subtitle: currency, icon: Coins },
+    { id: 'currency', label: 'My Currency', subtitle: `${rdsBalance} RDs available`, icon: Coins },
     {
       id: 'saved',
       label: 'Saved',
@@ -462,6 +515,12 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
     },
     { id: 'help', label: 'Help centre', icon: HelpCircle },
     { id: 'giftcards', label: 'Gift Cards', icon: Gift },
+    {
+      id: 'settings',
+      label: 'Settings',
+      subtitle: theme === 'dark' ? 'Dark mode' : 'Light mode',
+      icon: Settings,
+    },
     { id: 'about', label: 'About us', icon: Info },
   ];
 
@@ -613,11 +672,17 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   </div>
                 )}
 
-                {wishlistCount > 0 && (
-                  <p className="text-[11px] text-[#766B60] font-medium">
-                    {wishlistCount} item{wishlistCount === 1 ? '' : 's'} in wishlist
-                  </p>
-                )}
+                <div className="flex items-center justify-between pt-1">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#AD603D]/12 border border-[#AD603D]/25 text-xs font-black text-[#7A3B21]">
+                    <Coins className="w-3.5 h-3.5 text-[#AD603D]" />
+                    {rdsBalance} RDs Balance
+                  </span>
+                  {wishlistCount > 0 && (
+                    <p className="text-[11px] text-[#766B60] font-medium">
+                      {wishlistCount} item{wishlistCount === 1 ? '' : 's'} in wishlist
+                    </p>
+                  )}
+                </div>
               </div>
             </div>
           </motion.div>

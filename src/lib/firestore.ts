@@ -10,7 +10,9 @@ import {
   orderBy,
   limit,
   serverTimestamp,
+  runTransaction,
 } from 'firebase/firestore';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import { CartItem, Order, Product } from '../types';
 
@@ -79,9 +81,15 @@ export async function testFirestoreConnection(): Promise<boolean> {
 }
 
 export interface FirestoreUserDoc {
+  uid?: string;
+  name?: string;
   fullName?: string;
   email?: string | null;
+  photoURL?: string;
   phone?: string | null;
+  referralCode?: string | null;
+  coins?: number;
+  profileCompleted?: boolean;
   location?: string;
   currency?: string;
   language?: string;
@@ -132,6 +140,7 @@ export async function saveUserDocument(
     const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
     };
+    if (typeof data.name === 'string') payload.name = data.name.slice(0, 120);
     if (typeof data.fullName === 'string') payload.fullName = data.fullName.slice(0, 120);
     if (typeof data.email === 'string') payload.email = data.email.slice(0, 254);
     if (typeof data.phone === 'string') payload.phone = data.phone.slice(0, 32);
@@ -179,6 +188,8 @@ export async function loadUserOrders(uid: string): Promise<Order[]> {
         id: d.id,
         items: (data.items || []) as CartItem[],
         total: Number(data.total || 0),
+        subtotal: typeof data.subtotal === 'number' ? data.subtotal : undefined,
+        rdsUsed: typeof data.rdsUsed === 'number' ? data.rdsUsed : undefined,
         status: (data.status || 'pending') as Order['status'],
         createdAt,
       };
@@ -189,30 +200,96 @@ export async function loadUserOrders(uid: string): Promise<Order[]> {
   }
 }
 
+export interface CreateOrderResult {
+  order: Order;
+  remainingRds?: number;
+}
+
 export async function createUserOrder(
   uid: string,
   items: CartItem[],
-  total: number,
-  deliveryLocation?: string
-): Promise<Order | null> {
+  subtotal: number,
+  deliveryLocation?: string,
+  rdsToUse = 0
+): Promise<CreateOrderResult | null> {
   const path = `users/${uid}/orders`;
   try {
     const sanitizedItems = sanitizeCartForFirestore(items);
     if (sanitizedItems.length === 0) return null;
+
+    const safeSubtotal = Math.max(0, Math.min(1000000, Number(subtotal) || 0));
+    const requestedRds = Math.max(0, Math.floor(Number(rdsToUse) || 0));
+    const safeLocation = String(deliveryLocation || '').slice(0, 300);
+
+    if (requestedRds > 0) {
+      const userRef = doc(db, 'users', uid);
+      const orderRef = doc(collection(db, 'users', uid, 'orders'));
+
+      const txResult = await runTransaction(db, async (transaction) => {
+        const userSnap = await transaction.get(userRef);
+        const currentRds = userSnap.exists()
+          ? Math.max(0, Math.floor(Number(userSnap.data().coins || 0)))
+          : 0;
+        const actualRdsUsed = Math.min(currentRds, requestedRds, safeSubtotal);
+        const finalTotal = Math.max(0, safeSubtotal - actualRdsUsed);
+        const nextRds = Math.max(0, currentRds - actualRdsUsed);
+
+        transaction.set(orderRef, {
+          userId: uid,
+          items: sanitizedItems,
+          total: finalTotal,
+          subtotal: safeSubtotal,
+          rdsUsed: actualRdsUsed,
+          deliveryLocation: safeLocation,
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        });
+
+        if (userSnap.exists()) {
+          transaction.update(userRef, {
+            coins: nextRds,
+            cart: [],
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return { actualRdsUsed, finalTotal, nextRds };
+      });
+
+      return {
+        order: {
+          id: orderRef.id,
+          items,
+          total: txResult.finalTotal,
+          subtotal: safeSubtotal,
+          rdsUsed: txResult.actualRdsUsed,
+          status: 'pending',
+          createdAt: new Date().toISOString(),
+        },
+        remainingRds: txResult.nextRds,
+      };
+    }
+
     const ref = await addDoc(collection(db, 'users', uid, 'orders'), {
       userId: uid,
       items: sanitizedItems,
-      total: Math.max(0, Math.min(1000000, Number(total) || 0)),
-      deliveryLocation: String(deliveryLocation || '').slice(0, 300),
+      total: safeSubtotal,
+      subtotal: safeSubtotal,
+      rdsUsed: 0,
+      deliveryLocation: safeLocation,
       status: 'pending',
       createdAt: serverTimestamp(),
     });
     return {
-      id: ref.id,
-      items,
-      total,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
+      order: {
+        id: ref.id,
+        items,
+        total: safeSubtotal,
+        subtotal: safeSubtotal,
+        rdsUsed: 0,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      },
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -233,5 +310,75 @@ export async function loadCatalogProducts(): Promise<Product[] | null> {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
     return null;
+  }
+}
+
+export interface CompletedProfileData {
+  uid: string;
+  name: string;
+  email: string | null;
+  photoURL: string;
+  phone: string;
+  referralCode: string | null;
+  coins: number;
+  profileCompleted: true;
+}
+
+export const DUPLICATE_PHONE_ERROR =
+  'This mobile number is already registered with another account.';
+
+export async function completeUserProfileWithPhoneLock(
+  user: FirebaseUser,
+  params: {
+    fullName: string;
+    normalizedPhone: string;
+    referralCode: string;
+  }
+): Promise<CompletedProfileData> {
+  const trimmedName = params.fullName.trim().slice(0, 120);
+  const cleanedReferral = params.referralCode.trim().toUpperCase().slice(0, 32) || null;
+  const phoneRef = doc(db, 'phoneNumbers', params.normalizedPhone);
+  const userRef = doc(db, 'users', user.uid);
+
+  try {
+    await runTransaction(db, async (transaction) => {
+      const phoneSnap = await transaction.get(phoneRef);
+      if (phoneSnap.exists()) {
+        throw new Error(DUPLICATE_PHONE_ERROR);
+      }
+
+      transaction.set(phoneRef, {
+        uid: user.uid,
+        createdAt: serverTimestamp(),
+      });
+
+      transaction.set(userRef, {
+        uid: user.uid,
+        name: trimmedName,
+        email: user.email,
+        photoURL: user.photoURL || '',
+        phone: params.normalizedPhone,
+        referralCode: cleanedReferral,
+        coins: 50,
+        profileCompleted: true,
+        createdAt: serverTimestamp(),
+      });
+    });
+
+    return {
+      uid: user.uid,
+      name: trimmedName,
+      email: user.email,
+      photoURL: user.photoURL || '',
+      phone: params.normalizedPhone,
+      referralCode: cleanedReferral,
+      coins: 50,
+      profileCompleted: true,
+    };
+  } catch (error) {
+    if (error instanceof Error && error.message === DUPLICATE_PHONE_ERROR) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
   }
 }

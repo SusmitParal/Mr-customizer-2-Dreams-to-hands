@@ -45,11 +45,41 @@
       },
       "required": ["name", "price", "image", "category", "stock"]
     },
+    "PhoneNumberLock": {
+      "title": "PhoneNumberLock",
+      "description": "Unique 1-phone-number-per-account index entry",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner user UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    },
     "UserProfile": {
       "title": "UserProfile",
       "description": "Private user account profile, preferences, wishlist, and active bag",
       "type": "object",
       "properties": {
+        "uid": {
+          "type": "string",
+          "description": "User UID",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "User display name",
+          "minLength": 2,
+          "maxLength": 120
+        },
         "fullName": {
           "type": "string",
           "description": "User display name",
@@ -61,10 +91,29 @@
           "description": "User email address",
           "maxLength": 254
         },
+        "photoURL": {
+          "type": "string",
+          "description": "User avatar photo URL",
+          "maxLength": 1000
+        },
         "phone": {
           "type": "string",
-          "description": "User phone number",
+          "description": "Normalized +91XXXXXXXXXX mobile number",
           "maxLength": 32
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Optional uppercase alphanumeric referral code",
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9]*$"
+        },
+        "coins": {
+          "type": "number",
+          "description": "App currency balance in RDs (50 welcome RDs)"
+        },
+        "profileCompleted": {
+          "type": "boolean",
+          "description": "Whether mandatory new-user profile completion is done"
         },
         "location": {
           "type": "string",
@@ -97,13 +146,17 @@
           "type": "array",
           "description": "Active cart items (max 50)"
         },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation"
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time",
           "description": "Server timestamp of last update"
         }
-      },
-      "required": ["updatedAt"]
+      }
     },
     "Order": {
       "title": "Order",
@@ -122,7 +175,15 @@
         },
         "total": {
           "type": "number",
-          "description": "Total order amount"
+          "description": "Final payable order amount after RDs"
+        },
+        "subtotal": {
+          "type": "number",
+          "description": "Order subtotal before RDs redemption"
+        },
+        "rdsUsed": {
+          "type": "number",
+          "description": "Number of RDs redeemed on this order"
         },
         "deliveryLocation": {
           "type": "string",
@@ -147,6 +208,10 @@
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
       "description": "Publicly readable catalog products"
+    },
+    "/phoneNumbers/{phoneNumber}": {
+      "schema": { "$ref": "#/entities/PhoneNumberLock" },
+      "description": "Atomic 1-phone-number-per-account lock documents"
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

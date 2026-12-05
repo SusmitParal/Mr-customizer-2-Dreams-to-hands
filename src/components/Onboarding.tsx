@@ -25,7 +25,10 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     try {
       localStorage.setItem('mr_customizer_language', language);
       localStorage.setItem('mr_customizer_onboarded', 'true');
-      if (auth.currentUser) {
+      const isGoogleUser = auth.currentUser?.providerData?.some(
+        (p) => p.providerId === 'google.com'
+      );
+      if (auth.currentUser && !isGoogleUser) {
         await saveUserDocument(auth.currentUser.uid, {
           language,
           onboarded: true,

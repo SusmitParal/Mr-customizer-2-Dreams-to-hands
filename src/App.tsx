@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Home, Brush, ShoppingBag, User, Search, Heart, Loader2, Sun, Moon, Pencil, Info, ArrowRight, Check } from 'lucide-react';
+import { Home, Brush, ShoppingBag, User, Search, Heart, Loader2, Pencil, Info, ArrowRight, Check, Coins } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shop } from './components/Shop';
 import { ProductDetail } from './components/ProductDetail';
@@ -8,6 +8,7 @@ import { ProfileAccount } from './components/ProfileAccount';
 import { AddressLocator } from './components/AddressLocator';
 import { SearchView } from './components/SearchView';
 import { QuantityControl } from './components/QuantityControl';
+import { CompleteProfileGate } from './components/CompleteProfileGate';
 
 import { Product, CartItem, Customization, Order } from './types';
 import { PRODUCTS as MOCK_PRODUCTS } from './data';
@@ -20,6 +21,7 @@ import {
   loadUserOrders,
   createUserOrder,
   loadCatalogProducts,
+  CompletedProfileData,
 } from './lib/firestore';
 
 type Tab = 'home' | 'search' | 'shop' | 'studio' | 'cart' | 'profile';
@@ -29,6 +31,7 @@ interface AppUser {
   email?: string | null;
   phone?: string | null;
   fullName?: string;
+  coins?: number;
   location?: string;
   gender?: string;
   onboarded?: boolean;
@@ -36,7 +39,13 @@ interface AppUser {
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('home');
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    try {
+      return localStorage.getItem('mr_customizer_theme') === 'dark' ? 'dark' : 'light';
+    } catch {
+      return 'light';
+    }
+  });
   const [showSplash, setShowSplash] = useState(true);
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [productDetailTab, setProductDetailTab] = useState<'info' | 'customize'>('info');
@@ -65,6 +74,9 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
+  const [checkingProfile, setCheckingProfile] = useState(false);
+  const [incompleteGoogleUser, setIncompleteGoogleUser] = useState<FirebaseUser | null>(null);
+  const [useRds, setUseRds] = useState(true);
   const firestoreHydratedUidRef = useRef<string | null>(null);
 
   const notify = (msg: string) => {
@@ -104,7 +116,7 @@ export default function App() {
       // Ignore storage error
     }
     setUser((prev) => (prev ? { ...prev, fullName: newName } : prev));
-    void saveUserDocument(user.id, { fullName: newName });
+    void saveUserDocument(user.id, { fullName: newName, name: newName }).catch(() => {});
     notify('Name updated!');
   };
 
@@ -127,27 +139,44 @@ export default function App() {
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       if (!fbUser) {
         firestoreHydratedUidRef.current = null;
+        setIncompleteGoogleUser(null);
+        setCheckingProfile(false);
         handleUserChange(null);
         setOrders([]);
         setOrdersCount(0);
         return;
       }
 
-      const mapped = mapFirebaseUser(fbUser);
-      handleUserChange(mapped);
+      const isGoogleUser = fbUser.providerData.some((p) => p.providerId === 'google.com');
+      setCheckingProfile(true);
 
       try {
-        const [remoteDoc, remoteOrders] = await Promise.all([
-          loadUserDocument(fbUser.uid),
-          loadUserOrders(fbUser.uid),
-        ]);
+        const remoteDoc = await loadUserDocument(fbUser.uid);
+
+        if (isGoogleUser && (!remoteDoc || remoteDoc.profileCompleted !== true)) {
+          firestoreHydratedUidRef.current = null;
+          setUser(null);
+          setOrders([]);
+          setOrdersCount(0);
+          setIncompleteGoogleUser(fbUser);
+          setCheckingProfile(false);
+          return;
+        }
+
+        setIncompleteGoogleUser(null);
+        const mapped = mapFirebaseUser(fbUser);
+        if (mapped && remoteDoc) {
+          mapped.fullName = remoteDoc.name || remoteDoc.fullName || mapped.fullName;
+          mapped.phone = remoteDoc.phone || mapped.phone;
+          mapped.coins = remoteDoc.coins;
+        }
+        handleUserChange(mapped);
+
+        const remoteOrders = await loadUserOrders(fbUser.uid);
 
         if (remoteDoc) {
           if (remoteDoc.location) {
             setUserLocation(remoteDoc.location);
-          }
-          if (remoteDoc.fullName) {
-            setUser((prev) => (prev ? { ...prev, fullName: remoteDoc.fullName } : prev));
           }
           if (remoteDoc.currency) {
             try {
@@ -172,13 +201,13 @@ export default function App() {
           if (Array.isArray(remoteDoc.cart) && remoteDoc.cart.length > 0) {
             setCart((prev) => (prev.length === 0 ? remoteDoc.cart! : prev));
           }
-        } else if (mapped) {
+        } else if (mapped && !isGoogleUser) {
           void saveUserDocument(fbUser.uid, {
             fullName: mapped.fullName,
             email: mapped.email ?? null,
             phone: mapped.phone ?? null,
             onboarded: true,
-          });
+          }).catch(() => {});
         }
 
         if (remoteOrders.length > 0) {
@@ -193,6 +222,8 @@ export default function App() {
         firestoreHydratedUidRef.current = fbUser.uid;
       } catch {
         // Structured Firestore error already logged in handleFirestoreError
+      } finally {
+        setCheckingProfile(false);
       }
     });
 
@@ -211,6 +242,11 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('mr_customizer_theme', theme);
+    } catch {
+      // Ignore storage error
+    }
   }, [theme]);
 
   useEffect(() => {
@@ -219,10 +255,6 @@ export default function App() {
     }, 2500);
     return () => clearTimeout(timer);
   }, []);
-
-  const toggleTheme = () => {
-    setTheme(prev => prev === 'light' ? 'dark' : 'light');
-  };
 
   const handleUserChange = (newUser: AppUser | null) => {
     setUser(newUser);
@@ -234,11 +266,32 @@ export default function App() {
   };
 
   const refreshUser = () => {
-    if (auth.currentUser) {
-      handleUserChange(mapFirebaseUser(auth.currentUser));
+    const fbUser = auth.currentUser;
+    if (!fbUser) {
+      setShowOnboarding(false);
       return;
     }
+    const isGoogleUser = fbUser.providerData.some((p) => p.providerId === 'google.com');
+    if (isGoogleUser && firestoreHydratedUidRef.current !== fbUser.uid) {
+      setShowOnboarding(false);
+      return;
+    }
+    handleUserChange(mapFirebaseUser(fbUser));
+  };
+
+  const handleProfileGateCompleted = (profile: CompletedProfileData) => {
+    setIncompleteGoogleUser(null);
+    setUser({
+      id: profile.uid,
+      email: profile.email,
+      phone: profile.phone,
+      fullName: profile.name,
+      coins: profile.coins,
+      onboarded: true,
+    });
+    firestoreHydratedUidRef.current = profile.uid;
     setShowOnboarding(false);
+    notify('Profile completed! 50 RDs added to your account.');
   };
 
   const toggleWishlist = (productId: string, e?: React.MouseEvent) => {
@@ -328,42 +381,66 @@ export default function App() {
     });
   };
 
+  const cartSubtotal = useMemo(
+    () => cart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0),
+    [cart]
+  );
+  const availableRds = Math.max(0, Math.floor(user?.coins ?? 0));
+  const rdsApplied = user && useRds ? Math.min(availableRds, cartSubtotal) : 0;
+  const finalPayableTotal = Math.max(0, cartSubtotal - rdsApplied);
+
   const handleCheckout = async () => {
-    if (!user) {
+    if (!user || incompleteGoogleUser || checkingProfile) {
       notify('Please log in to complete checkout.');
       setActiveTab('profile');
       return;
     }
     const currentCart = [...cart];
-    const totalAmount = currentCart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0);
+    const subtotalAmount = currentCart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0);
+    const rdsToRedeem = useRds ? Math.min(Math.max(0, Math.floor(user.coins ?? 0)), subtotalAmount) : 0;
     const totalOrdered = currentCart.reduce((sum, item) => sum + item.quantity, 0);
 
-    let createdOrder: Order | null = null;
+    let orderResult: Awaited<ReturnType<typeof createUserOrder>> = null;
     try {
-      createdOrder = await createUserOrder(
+      orderResult = await createUserOrder(
         user.id,
         currentCart,
-        totalAmount,
-        userLocation || user.location
+        subtotalAmount,
+        userLocation || user.location,
+        rdsToRedeem
       );
     } catch {
       notify('Could not save order to cloud. Please try again.');
       return;
     }
 
-    const fallbackOrder: Order = createdOrder || {
+    const placedOrder: Order = orderResult?.order || {
       id: `local-${Date.now()}`,
       items: currentCart,
-      total: totalAmount,
+      total: Math.max(0, subtotalAmount - rdsToRedeem),
+      subtotal: subtotalAmount,
+      rdsUsed: rdsToRedeem,
       status: 'pending',
       createdAt: new Date().toISOString(),
     };
 
-    setOrders((prev) => [fallbackOrder, ...prev]);
+    if (typeof orderResult?.remainingRds === 'number') {
+      const nextRds = orderResult.remainingRds;
+      setUser((prev) => (prev ? { ...prev, coins: nextRds } : prev));
+    } else if (rdsToRedeem === 0) {
+      void saveUserDocument(user.id, { cart: [] }).catch(() => {});
+    }
+
+    setOrders((prev) => [placedOrder, ...prev]);
     setOrdersCount((c) => c + totalOrdered);
     setCart([]);
-    void saveUserDocument(user.id, { cart: [] }).catch(() => {});
-    notify(createdOrder ? 'Order saved & placed!' : 'Order placed!');
+    notify(
+      placedOrder.rdsUsed && placedOrder.rdsUsed > 0
+        ? `Order placed! ${placedOrder.rdsUsed} RDs redeemed.`
+        : orderResult
+        ? 'Order saved & placed!'
+        : 'Order placed!'
+    );
   };
 
   const handleLogout = async () => {
@@ -534,12 +611,20 @@ export default function App() {
 
       {activeTab !== 'studio' && (
         <header className="sticky top-0 z-40 bg-bg-primary/80 backdrop-blur-2xl border-b border-border-main/30 px-6 py-4 max-w-lg mx-auto flex justify-between items-center h-20">
-          <div className="flex-1">
-            <button 
-              onClick={toggleTheme}
-              className="p-2 text-text-main hover:text-accent-primary transition-all active:scale-90"
+          <div className="flex-1 flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('profile');
+                setSelectedProduct(null);
+              }}
+              aria-label="RDs Balance"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-bg-secondary border border-accent-primary/30 text-text-main hover:border-accent-primary transition-all active:scale-95 shadow-xs"
             >
-              {theme === 'light' ? <Moon className="w-5 h-5" /> : <Sun className="w-5 h-5" />}
+              <Coins className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+              <span className="text-[11px] font-black tracking-tight whitespace-nowrap">
+                {availableRds} RDs
+              </span>
             </button>
           </div>
 
@@ -825,10 +910,57 @@ export default function App() {
                       </p>
                     </div>
                   )}
-                  <div className="pt-6 border-t border-accent-border/10 space-y-6">
-                    <div className="flex justify-between items-center px-2">
-                      <span className="text-text-muted uppercase tracking-widest font-bold text-xs">Total Amount</span>
-                      <span className="text-2xl font-black text-text-main">₹{cart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0)}</span>
+                  <div className="pt-6 border-t border-accent-border/10 space-y-5">
+                    {user && availableRds > 0 && (
+                      <div className="rounded-2xl bg-bg-secondary border border-accent-primary/30 p-4 flex items-center justify-between gap-3 shadow-xs">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-xl bg-accent-primary/12 border border-accent-primary/25 flex items-center justify-center shrink-0">
+                            <Coins className="w-4 h-4 text-accent-primary" />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-black text-text-main truncate">
+                              Use {Math.min(availableRds, cartSubtotal)} RDs ({availableRds} available)
+                            </p>
+                            <p className="text-[11px] text-text-muted">
+                              100% redeemable • Saves ₹{Math.min(availableRds, cartSubtotal)}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={useRds}
+                          onClick={() => setUseRds((prev) => !prev)}
+                          className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                            useRds ? 'copper-btn' : 'bg-border-main'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                              useRds ? 'translate-x-6' : 'translate-x-1'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="space-y-2 px-2">
+                      {rdsApplied > 0 && (
+                        <>
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-text-muted font-semibold">Subtotal</span>
+                            <span className="font-bold text-text-main">₹{cartSubtotal}</span>
+                          </div>
+                          <div className="flex justify-between items-center text-xs">
+                            <span className="text-accent-border font-bold">RDs Applied ({rdsApplied} RDs)</span>
+                            <span className="font-black text-accent-border">-₹{rdsApplied}</span>
+                          </div>
+                        </>
+                      )}
+                      <div className="flex justify-between items-center pt-1">
+                        <span className="text-text-muted uppercase tracking-widest font-bold text-xs">Total Amount</span>
+                        <span className="text-2xl font-black text-text-main">₹{finalPayableTotal}</span>
+                      </div>
                     </div>
                     <button
                       onClick={handleCheckout}
@@ -953,6 +1085,8 @@ export default function App() {
                 orders={orders}
                 wishlistCount={wishlist.length}
                 userLocation={userLocation}
+                theme={theme}
+                onSetTheme={setTheme}
                 onBack={() => setActiveTab('home')}
                 onRefreshUser={refreshUser}
                 onOpenLocation={() => setShowLocationModal(true)}
@@ -1172,6 +1306,22 @@ export default function App() {
           </motion.div>
         )}
       </AnimatePresence>
+
+      {checkingProfile && !user && !incompleteGoogleUser && !showSplash && (
+        <div className="fixed inset-0 z-[90] bg-bg-primary/90 backdrop-blur-xl flex flex-col items-center justify-center gap-3 p-6">
+          <Loader2 className="w-7 h-7 animate-spin text-accent-primary" />
+          <p className="text-xs font-black uppercase tracking-[0.2em] text-text-muted">
+            Verifying your account...
+          </p>
+        </div>
+      )}
+
+      {incompleteGoogleUser && !showSplash && (
+        <CompleteProfileGate
+          user={incompleteGoogleUser}
+          onCompleted={handleProfileGateCompleted}
+        />
+      )}
     </div>
   );
 }

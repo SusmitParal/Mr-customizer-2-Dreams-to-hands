@@ -27,6 +27,8 @@ export interface Order {
   id: string;
   items: CartItem[];
   total: number;
+  subtotal?: number;
+  rdsUsed?: number;
   status: 'pending' | 'processing' | 'shipped';
   createdAt: string;
 }

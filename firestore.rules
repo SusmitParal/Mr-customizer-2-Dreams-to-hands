@@ -11,6 +11,10 @@ service cloud.firestore {
       return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidPhoneId(phoneId) {
+      return phoneId is string && phoneId.size() == 13 && phoneId.matches('^\\+91[6-9][0-9]{9}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -34,21 +38,42 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isValidPhoneNumberDoc(data) {
+      return data.keys().hasAll(['uid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'createdAt'])
+        && data.uid is string
+        && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && data.createdAt == request.time;
+    }
+
     function isValidUserProfile(data) {
-      return data.keys().hasAll(['updatedAt'])
+      return ('createdAt' in data || 'updatedAt' in data)
         && data.keys().hasOnly([
-          'fullName', 'email', 'phone', 'location',
-          'currency', 'language', 'onboarded',
-          'wishlist', 'savedPayments', 'cart', 'updatedAt'
+          'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
+          'referralCode', 'coins', 'profileCompleted', 'location',
+          'currency', 'language', 'onboarded', 'wishlist',
+          'savedPayments', 'cart', 'createdAt', 'updatedAt'
         ])
-        && data.updatedAt == request.time
+        && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128 && data.uid == request.auth.uid))
+        && (!('name' in data) || (data.name is string && data.name.size() >= 2 && data.name.size() <= 120))
         && (!('fullName' in data) || (data.fullName is string && data.fullName.size() <= 120))
-        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1000))
         && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('referralCode' in data) || data.referralCode == null || (
+          data.referralCode is string
+          && data.referralCode.size() <= 32
+          && data.referralCode.matches('^[A-Z0-9]*$')
+        ))
+        && (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 1000000))
+        && (!('profileCompleted' in data) || data.profileCompleted is bool)
         && (!('location' in data) || (data.location is string && data.location.size() <= 300))
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 20))
         && (!('language' in data) || (data.language is string && data.language.size() <= 40))
         && (!('onboarded' in data) || data.onboarded is bool)
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp)
         && (!('wishlist' in data) || (
           data.wishlist is list
           && data.wishlist.size() <= 100
@@ -66,12 +91,28 @@ service cloud.firestore {
         ));
     }
 
+    function isProfileCompletionCreate(data) {
+      return data.keys().hasAll([
+          'uid', 'name', 'email', 'photoURL', 'phone',
+          'referralCode', 'coins', 'profileCompleted', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'name', 'email', 'photoURL', 'phone',
+          'referralCode', 'coins', 'profileCompleted', 'createdAt'
+        ])
+        && data.createdAt == request.time
+        && data.profileCompleted == true
+        && data.coins == 50
+        && isValidPhoneId(data.phone)
+        && existsAfter(/databases/$(database)/documents/phoneNumbers/$(data.phone));
+    }
+
     function isValidOrder(data, userId) {
       return data.keys().hasAll([
           'userId', 'items', 'total', 'deliveryLocation', 'status', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'items', 'total', 'deliveryLocation', 'status', 'createdAt'
+          'userId', 'items', 'total', 'subtotal', 'rdsUsed', 'deliveryLocation', 'status', 'createdAt'
         ])
         && data.userId is string
         && data.userId.size() <= 128
@@ -84,6 +125,8 @@ service cloud.firestore {
         && data.total is number
         && data.total >= 0
         && data.total <= 1000000
+        && (!('subtotal' in data) || (data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000))
+        && (!('rdsUsed' in data) || (data.rdsUsed is number && data.rdsUsed >= 0 && data.rdsUsed <= 1000000))
         && data.deliveryLocation is string
         && data.deliveryLocation.size() <= 300
         && data.status == 'pending'
@@ -97,18 +140,62 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    // Unique 1-phone-number-per-account lock index
+    match /phoneNumbers/{phoneNumber} {
+      allow get: if isSignedIn() && isValidPhoneId(phoneNumber);
+      allow list: if false;
+      allow create: if isSignedIn() && isVerifiedUser() && isValidPhoneId(phoneNumber)
+        && isValidPhoneNumberDoc(incoming())
+        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.phone == phoneNumber;
+      allow update, delete: if false;
+    }
+
     // Owner-only user profile, preferences, wishlist, and active cart
     match /users/{userId} {
       allow get: if isOwner(userId) && isValidId(userId);
       allow list: if false;
-      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidUserProfile(incoming());
+      allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && (
+          isProfileCompletionCreate(incoming()) ||
+          (
+            request.auth.token.phone_number != null
+            && incoming().keys().hasAll(['updatedAt'])
+            && incoming().updatedAt == request.time
+            && !('coins' in incoming())
+            && !('profileCompleted' in incoming())
+          )
+        );
       allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'fullName', 'email', 'phone', 'location',
-          'currency', 'language', 'onboarded',
-          'wishlist', 'savedPayments', 'cart', 'updatedAt'
-        ]);
+        && (
+          (
+            (!('profileCompleted' in existing()) || existing().profileCompleted != true)
+            && isProfileCompletionCreate(incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
+              'referralCode', 'coins', 'profileCompleted', 'location',
+              'currency', 'language', 'onboarded', 'wishlist',
+              'savedPayments', 'cart', 'createdAt', 'updatedAt'
+            ])
+          ) || (
+            'updatedAt' in incoming()
+            && incoming().updatedAt == request.time
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
+            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+            && (!('phone' in existing()) || incoming().phone == existing().phone)
+            && (
+              (!('coins' in existing()) && !('coins' in incoming())) ||
+              ('coins' in existing() && incoming().coins is number && incoming().coins >= 0 && incoming().coins <= existing().coins)
+            )
+            && (!('profileCompleted' in existing()) || incoming().profileCompleted == existing().profileCompleted)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'name', 'email', 'phone', 'location',
+              'currency', 'language', 'onboarded',
+              'wishlist', 'savedPayments', 'cart', 'coins', 'updatedAt'
+            ])
+          )
+        );
       allow delete: if false;
 
       // Owner-only immutable orders subcollection
