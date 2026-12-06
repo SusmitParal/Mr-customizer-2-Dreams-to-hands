@@ -26,13 +26,16 @@ import {
   Settings,
   Sun,
   Moon,
+  Sliders,
+  Loader2,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Auth } from './Auth';
 import { Onboarding } from './Onboarding';
-import { Order, SavedAddress } from '../types';
+import { FirebaseAdminPanel } from './FirebaseAdminPanel';
+import { AppConfig, Order, Product, SavedAddress } from '../types';
 import { auth } from '../firebase';
-import { saveUserDocument } from '../lib/firestore';
+import { redeemGiftCardCode, saveUserDocument } from '../lib/firestore';
 
 export interface ProfileUser {
   id: string;
@@ -48,6 +51,9 @@ export interface ProfileUser {
 
 interface ProfileAccountProps {
   user: ProfileUser | null;
+  isAdmin?: boolean;
+  appConfig: AppConfig;
+  products: Product[];
   showOnboarding: boolean;
   ordersCount: number;
   orders?: Order[];
@@ -55,6 +61,8 @@ interface ProfileAccountProps {
   userLocation: string;
   defaultAddress?: SavedAddress | null;
   savedAddresses?: SavedAddress[];
+  savedPayments?: string[];
+  onSavePayments?: (payments: string[]) => void;
   onSelectDefaultAddress?: (address: SavedAddress) => void;
   theme: 'light' | 'dark';
   onSetTheme: (theme: 'light' | 'dark') => void;
@@ -63,6 +71,7 @@ interface ProfileAccountProps {
   onOpenLocation: () => void;
   onUpdateName: (newName: string) => void;
   onLogout: () => void;
+  onNotify?: (msg: string) => void;
 }
 
 type AccountSection =
@@ -74,7 +83,8 @@ type AccountSection =
   | 'help'
   | 'giftcards'
   | 'settings'
-  | 'about';
+  | 'about'
+  | 'admin';
 
 const AtelierBlueprintArt: React.FC = () => (
   <svg
@@ -94,6 +104,9 @@ const AtelierBlueprintArt: React.FC = () => (
 
 export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   user,
+  isAdmin = false,
+  appConfig,
+  products,
   showOnboarding,
   ordersCount,
   orders = [],
@@ -101,6 +114,8 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   userLocation,
   defaultAddress = null,
   savedAddresses = [],
+  savedPayments: propSavedPayments,
+  onSavePayments,
   onSelectDefaultAddress,
   theme,
   onSetTheme,
@@ -109,6 +124,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   onOpenLocation,
   onUpdateName,
   onLogout,
+  onNotify,
 }) => {
   const [showAuth, setShowAuth] = useState(false);
   const [isEditingName, setIsEditingName] = useState(false);
@@ -116,7 +132,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   const [activeSection, setActiveSection] = useState<AccountSection>(null);
   const rdsBalance = Math.max(0, Math.floor(user?.coins ?? 0));
   const [copiedReferral, setCopiedReferral] = useState(false);
-  const [savedPayments, setSavedPayments] = useState<string[]>(() => {
+  const [localPayments, setLocalPayments] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem('mr_customizer_payments');
       return raw ? JSON.parse(raw) : [];
@@ -124,9 +140,11 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       return [];
     }
   });
+  const savedPayments = propSavedPayments ?? localPayments;
   const [newPaymentLabel, setNewPaymentLabel] = useState('');
   const [giftCode, setGiftCode] = useState('');
-  const [giftStatus, setGiftStatus] = useState<string | null>(null);
+  const [giftStatus, setGiftStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [redeemingGift, setRedeemingGift] = useState(false);
   const [avatarError, setAvatarError] = useState(false);
 
   useEffect(() => {
@@ -142,6 +160,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       <div className="space-y-4">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setShowAuth(false)}
             aria-label="Back to My Account"
             className="p-2 rounded-full hover:bg-bg-secondary text-text-main transition-colors"
@@ -173,33 +192,32 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
     setIsEditingName(false);
   };
 
-  const handleAddPayment = () => {
-    const trimmed = newPaymentLabel.trim();
-    if (!trimmed) return;
-    const updated = [...savedPayments, trimmed];
-    setSavedPayments(updated);
-    setNewPaymentLabel('');
+  const updatePaymentsList = (updated: string[]) => {
+    setLocalPayments(updated);
+    onSavePayments?.(updated);
     try {
       localStorage.setItem('mr_customizer_payments', JSON.stringify(updated));
     } catch {
       // Ignore storage error
     }
     if (auth.currentUser) {
-      void saveUserDocument(auth.currentUser.uid, { savedPayments: updated });
+      void saveUserDocument(auth.currentUser.uid, { savedPayments: updated }).catch(() => {
+        onNotify?.('Could not sync payment methods to Firebase.');
+      });
     }
+  };
+
+  const handleAddPayment = () => {
+    const trimmed = newPaymentLabel.trim();
+    if (!trimmed) return;
+    const updated = [...savedPayments, trimmed].slice(0, 20);
+    setNewPaymentLabel('');
+    updatePaymentsList(updated);
   };
 
   const handleRemovePayment = (idx: number) => {
     const updated = savedPayments.filter((_, i) => i !== idx);
-    setSavedPayments(updated);
-    try {
-      localStorage.setItem('mr_customizer_payments', JSON.stringify(updated));
-    } catch {
-      // Ignore storage error
-    }
-    if (auth.currentUser) {
-      void saveUserDocument(auth.currentUser.uid, { savedPayments: updated });
-    }
+    updatePaymentsList(updated);
   };
 
   const displayLocation = userLocation || user?.location;
@@ -211,10 +229,25 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
     setTimeout(() => setCopiedReferral(false), 2000);
   };
 
-  const handleRedeemGiftCard = () => {
-    if (!giftCode.trim()) return;
-    setGiftStatus('Gift card code verified and ready to apply at checkout.');
-    setGiftCode('');
+  const handleRedeemGiftCard = async () => {
+    if (!user || !giftCode.trim()) return;
+    setRedeemingGift(true);
+    setGiftStatus(null);
+    try {
+      const res = await redeemGiftCardCode(user.id, giftCode);
+      setGiftCode('');
+      setGiftStatus({
+        type: 'ok',
+        text: `${res.rdsAdded} RDs added to your Firebase wallet! New balance: ${res.newBalance} RDs.`,
+      });
+    } catch (err) {
+      setGiftStatus({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to redeem gift card.',
+      });
+    } finally {
+      setRedeemingGift(false);
+    }
   };
 
   if (user && activeSection) {
@@ -227,12 +260,14 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       giftcards: 'Gift Cards',
       settings: 'Settings',
       about: 'About us',
+      admin: 'Firebase Control Center',
     };
 
     return (
       <div className="space-y-6 pb-8">
         <div className="flex items-center gap-3">
           <button
+            type="button"
             onClick={() => setActiveSection(null)}
             aria-label="Back to My Account"
             className="p-2 -ml-2 rounded-full hover:bg-bg-secondary text-text-main transition-colors"
@@ -244,13 +279,21 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
           </h1>
         </div>
 
+        {activeSection === 'admin' && isAdmin && (
+          <FirebaseAdminPanel
+            appConfig={appConfig}
+            products={products}
+            onNotify={onNotify}
+          />
+        )}
+
         {activeSection === 'orders' && (
           <div className="space-y-4">
-            <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-6 space-y-3 shadow-xs">
-              <p className="text-xs font-black uppercase tracking-widest text-text-muted">
+            <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-6 space-y-2 shadow-xs">
+              <p className="text-xs font-bold uppercase tracking-wider text-text-muted">
                 Order Summary
               </p>
-              <p className="text-3xl font-black text-text-main">{ordersCount}</p>
+              <p className="text-3xl font-black text-text-main tabular-nums">{ordersCount}</p>
               <p className="text-sm text-text-muted">
                 {ordersCount === 0
                   ? 'You have no orders yet. Customize a product or place an order from the home catalog.'
@@ -266,10 +309,10 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                     className="rounded-2xl bg-bg-secondary border border-border-main/40 p-4 space-y-2 shadow-xs"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black uppercase tracking-wider text-accent-border">
+                      <span className="text-xs font-bold uppercase tracking-wider text-accent-border">
                         Order #{order.id.slice(0, 8).toUpperCase()}
                       </span>
-                      <span className="px-2.5 py-0.5 rounded-full bg-accent-primary/12 text-accent-border text-[10px] font-black uppercase">
+                      <span className="text-xs font-bold uppercase text-accent-primary">
                         {order.status}
                       </span>
                     </div>
@@ -277,12 +320,12 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                       {order.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}
                     </p>
                     <div className="flex items-center justify-between pt-1 border-t border-border-main/30 text-xs">
-                      <span className="text-text-muted">
+                      <span className="text-text-muted tabular-nums">
                         {new Date(order.createdAt).toLocaleDateString()}
                       </span>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 tabular-nums">
                         {typeof order.rdsUsed === 'number' && order.rdsUsed > 0 && (
-                          <span className="px-2 py-0.5 rounded-full bg-accent-primary/12 text-accent-border text-[10px] font-black">
+                          <span className="text-xs font-bold text-accent-border">
                             -{order.rdsUsed} RDs
                           </span>
                         )}
@@ -298,7 +341,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
 
         {activeSection === 'refer' && (
           <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-6 space-y-4 shadow-xs">
-            <h2 className="text-base font-bold text-text-main">Invite friends to Mr. Customizer</h2>
+            <h2 className="text-base font-bold text-text-main">Invite friends to {appConfig.storeName}</h2>
             <p className="text-sm text-text-muted leading-relaxed">
               Share your studio code and earn rewards on every friend&apos;s first custom order.
             </p>
@@ -307,6 +350,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                 {referralCode}
               </span>
               <button
+                type="button"
                 onClick={handleCopyReferral}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg copper-btn text-xs font-bold"
               >
@@ -322,17 +366,13 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
             <div className="relative rounded-[26px] border border-[#AD603D]/30 bg-gradient-to-br from-[#FFFDF9] via-[#FAF4EA] to-[#EFE2D0] overflow-hidden shadow-xs">
               <div className="h-1.5 w-full copper-sheen" />
               <div className="p-6 space-y-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#7A3B21]">
-                    App Currency • RDs
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-[#AD603D]/12 border border-[#AD603D]/25 text-[10px] font-black uppercase tracking-wider text-[#7A3B21]">
-                    1 RD = ₹1
-                  </span>
+                <div className="flex items-center justify-between text-xs font-bold text-[#7A3B21]">
+                  <span className="uppercase tracking-wider">App Currency · RDs</span>
+                  <span>1 RD = ₹1</span>
                 </div>
 
                 <div>
-                  <p className="text-4xl font-black tracking-tight text-[#231F1C]">
+                  <p className="text-4xl font-black tracking-tight text-[#231F1C] tabular-nums">
                     {rdsBalance} <span className="text-xl text-[#AD603D]">RDs</span>
                   </p>
                   <p className="text-xs font-semibold text-[#766B60] mt-1">
@@ -361,6 +401,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   Saved Addresses
                 </span>
                 <button
+                  type="button"
                   onClick={onOpenLocation}
                   className="text-xs font-bold text-accent-primary hover:underline"
                 >
@@ -386,15 +427,9 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                       >
                         <MapPin className="w-4 h-4 text-accent-primary shrink-0 mt-0.5" />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-accent-border">
-                              {addr.label}
-                            </span>
-                            {isDefault && (
-                              <span className="px-1.5 py-0.5 rounded-full bg-accent-primary/15 text-[9px] font-black uppercase tracking-wider text-accent-primary">
-                                Active
-                              </span>
-                            )}
+                          <div className="flex items-center gap-2 text-xs font-bold">
+                            <span className="text-accent-border uppercase">{addr.label}</span>
+                            {isDefault && <span className="text-accent-primary">· Active</span>}
                           </div>
                           <p className="text-xs font-medium text-text-main mt-0.5 leading-snug">
                             {addr.formattedAddress}
@@ -425,6 +460,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   className="flex-1 bg-bg-primary border border-border-main/50 rounded-xl px-3.5 py-2.5 text-sm text-text-main outline-none"
                 />
                 <button
+                  type="button"
                   onClick={handleAddPayment}
                   className="px-4 py-2.5 rounded-xl copper-btn text-xs font-bold inline-flex items-center gap-1"
                 >
@@ -446,6 +482,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                         <span>{method}</span>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleRemovePayment(idx)}
                         aria-label="Remove payment method"
                         className="text-text-muted hover:text-red-600 p-1"
@@ -465,13 +502,13 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
             <div className="space-y-1">
               <h3 className="text-sm font-bold text-text-main">How do custom 3D orders work?</h3>
               <p className="text-xs text-text-muted leading-relaxed">
-                Pick any product, open Studio to add artwork or lettering, and add your customized design straight to your bag.
+                Pick any product or template, open Studio to customize colors, artwork, or lettering, and save your design to Firebase.
               </p>
             </div>
             <div className="space-y-1 pt-3 border-t border-border-main/30">
               <h3 className="text-sm font-bold text-text-main">Need order support?</h3>
               <p className="text-xs text-text-muted leading-relaxed">
-                Check your order status under Orders or update your delivery pin anytime in Saved Addresses.
+                Check your live order status under Orders or update your delivery pin anytime in Saved Addresses.
               </p>
             </div>
           </div>
@@ -484,18 +521,29 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
               <input
                 type="text"
                 value={giftCode}
-                onChange={(e) => setGiftCode(e.target.value)}
+                onChange={(e) => setGiftCode(e.target.value.toUpperCase())}
                 placeholder="Enter gift card code"
-                className="flex-1 bg-bg-primary border border-border-main/50 rounded-xl px-3.5 py-2.5 text-sm text-text-main outline-none"
+                className="flex-1 bg-bg-primary border border-border-main/50 rounded-xl px-3.5 py-2.5 text-sm font-mono text-text-main outline-none"
               />
               <button
+                type="button"
+                disabled={redeemingGift || !giftCode.trim()}
                 onClick={handleRedeemGiftCard}
-                className="px-4 py-2.5 rounded-xl copper-btn text-xs font-bold"
+                className="px-4 py-2.5 rounded-xl copper-btn text-xs font-bold inline-flex items-center gap-1.5 disabled:opacity-60"
               >
-                Apply
+                {redeemingGift && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Redeem
               </button>
             </div>
-            {giftStatus && <p className="text-xs font-semibold text-accent-primary">{giftStatus}</p>}
+            {giftStatus && (
+              <p
+                className={`text-xs font-semibold ${
+                  giftStatus.type === 'ok' ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600'
+                }`}
+              >
+                {giftStatus.text}
+              </p>
+            )}
           </div>
         )}
 
@@ -535,13 +583,13 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
         {activeSection === 'about' && (
           <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-5 space-y-3 shadow-xs">
             <h3 className="text-base font-black text-text-main uppercase tracking-wide">
-              Mr. Customizer
+              {appConfig.storeName}
             </h3>
             <p className="text-xs font-bold uppercase tracking-widest text-accent-primary">
-              Drives from dreams to hands
+              {appConfig.tagline}
             </p>
             <p className="text-sm text-text-muted leading-relaxed">
-              Mr. Customizer brings personalized apparel, gifts, and interactive 3D product customization together in one studio experience.
+              {appConfig.storeName} brings personalized apparel, gifts, and interactive 3D product customization together in one studio experience.
             </p>
           </div>
         )}
@@ -557,7 +605,9 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   }[] = [
     { id: 'orders', label: 'Orders', subtitle: `${ordersCount}`, icon: ClipboardList },
     { id: 'refer', label: 'Refer and earn', icon: Users },
-    { id: 'currency', label: 'My Currency', subtitle: `${rdsBalance} RDs available`, icon: Coins },
+    ...(appConfig.enableRds
+      ? [{ id: 'currency' as const, label: 'My Currency', subtitle: `${rdsBalance} RDs available`, icon: Coins }]
+      : []),
     {
       id: 'saved',
       label: 'Saved',
@@ -565,7 +615,9 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       icon: Bookmark,
     },
     { id: 'help', label: 'Help centre', icon: HelpCircle },
-    { id: 'giftcards', label: 'Gift Cards', icon: Gift },
+    ...(appConfig.enableGiftCards
+      ? [{ id: 'giftcards' as const, label: 'Gift Cards', icon: Gift }]
+      : []),
     {
       id: 'settings',
       label: 'Settings',
@@ -573,13 +625,23 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       icon: Settings,
     },
     { id: 'about', label: 'About us', icon: Info },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as const,
+            label: 'Firebase Control Center',
+            subtitle: 'Manage products, app settings, gift cards & orders',
+            icon: Sliders,
+          },
+        ]
+      : []),
   ];
 
   return (
     <div className="space-y-6 pb-8">
-      {/* Top Bar */}
       <div className="flex items-center gap-3">
         <button
+          type="button"
           onClick={onBack}
           aria-label="Back"
           className="p-2 -ml-2 rounded-full hover:bg-bg-secondary text-text-main transition-colors"
@@ -589,35 +651,30 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
         <h1 className="text-lg font-bold text-text-main tracking-tight">My Account</h1>
       </div>
 
-      {/* User Box */}
       {!user ? (
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           className="relative rounded-[28px] border border-[#AD603D]/30 bg-gradient-to-br from-[#FFFDF9] via-[#FAF4EA] to-[#EFE2D0] overflow-hidden shadow-[0_18px_42px_-16px_rgba(122,59,33,0.28)]"
         >
-          {/* Top Burnished Copper Strip */}
           <div className="h-1.5 w-full copper-sheen" />
 
           <div className="relative px-6 pt-5 pb-6">
             <AtelierBlueprintArt />
 
-            <div className="relative z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#AD603D]/10 border border-[#AD603D]/25 mb-3">
-              <Sparkles className="w-3 h-3 text-[#AD603D]" />
-              <span className="text-[10px] font-black uppercase tracking-[0.2em] text-[#7A3B21]">
-                Studio Pass
-              </span>
+            <div className="relative z-10 inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#7A3B21] mb-2">
+              <Sparkles className="w-3.5 h-3.5 text-[#AD603D]" />
+              <span>Studio Pass</span>
             </div>
 
             <h2 className="text-[26px] leading-tight font-black text-[#231F1C] tracking-tight relative z-10">
               Hello, Creator
             </h2>
-            <p className="text-[13px] text-[#766B60] mt-1.5 leading-relaxed max-w-[82%] relative z-10">
-              Save your custom 3D designs, track orders, and unlock member-only studio perks.
+            <p className="text-[13px] text-[#766B60] mt-1.5 leading-relaxed max-w-[85%] relative z-10">
+              Sign in with Google or mobile OTP to sync your 3D designs, addresses, orders, and {appConfig.welcomeRds} welcome RDs.
             </p>
           </div>
 
-          {/* Perforated Studio Ticket Seam */}
           <div className="relative flex items-center">
             <span className="w-4 h-4 -ml-2 rounded-full bg-bg-primary border-r border-[#AD603D]/30 shrink-0" />
             <div className="flex-1 border-t border-dashed border-[#AD603D]/30" />
@@ -625,13 +682,14 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
           </div>
 
           <button
+            type="button"
             onClick={() => setShowAuth(true)}
             className="group w-full bg-gradient-to-r from-[#231F1C] via-[#3B261C] to-[#6B351E] hover:from-[#1B1816] hover:to-[#7A3B21] text-white px-6 py-4 flex items-center justify-between transition-all"
           >
             <div className="text-left">
               <span className="block text-sm font-black tracking-wide">Log In / Sign up</span>
-              <span className="block text-[10px] text-white/65 font-semibold tracking-wider uppercase mt-0.5">
-                Instant OTP • Google Sign-In
+              <span className="block text-[10px] text-white/70 font-semibold tracking-wider uppercase mt-0.5">
+                Instant OTP · Google Sign-In
               </span>
             </div>
             <span className="w-9 h-9 rounded-full copper-btn flex items-center justify-center transition-transform group-hover:translate-x-1">
@@ -641,7 +699,6 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
         </motion.div>
       ) : (
         <div className="space-y-5">
-          {/* Signed-in User Box */}
           <motion.div
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
@@ -681,6 +738,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                         className="w-full bg-white border border-[#AD603D]/50 rounded-lg px-2.5 py-1 text-sm font-bold text-[#231F1C] outline-none"
                       />
                       <button
+                        type="button"
                         onClick={saveEditedName}
                         aria-label="Save name"
                         className="p-1.5 rounded-lg copper-btn shrink-0"
@@ -688,6 +746,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                         <Check className="w-4 h-4" />
                       </button>
                       <button
+                        type="button"
                         onClick={() => setIsEditingName(false)}
                         aria-label="Cancel"
                         className="p-1.5 rounded-lg border border-[#E5DDD0] text-[#766B60] bg-white shrink-0"
@@ -697,8 +756,8 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                     </div>
                   ) : (
                     <div className="min-w-0">
-                      <span className="block text-[9px] font-black uppercase tracking-[0.22em] text-[#7A3B21]">
-                        Active Member
+                      <span className="block text-[10px] font-bold uppercase tracking-wider text-[#7A3B21]">
+                        {isAdmin ? 'Admin · Verified Account' : 'Active Member'}
                       </span>
                       <h2 className="text-xl font-black text-[#231F1C] truncate">
                         {user.fullName || 'Studio Member'}
@@ -709,6 +768,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
 
                 {!isEditingName && (
                   <button
+                    type="button"
                     onClick={startEditingName}
                     aria-label="Edit name"
                     className="w-9 h-9 rounded-xl border border-[#AD603D]/30 bg-white/90 flex items-center justify-center text-[#7A3B21] hover:bg-[#AD603D] hover:text-white transition-colors shrink-0 shadow-xs"
@@ -735,14 +795,14 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   </div>
                 )}
 
-                <div className="flex items-center justify-between pt-1">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#AD603D]/12 border border-[#AD603D]/25 text-xs font-black text-[#7A3B21]">
+                <div className="flex items-center justify-between pt-1 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-black text-[#7A3B21] tabular-nums">
                     <Coins className="w-3.5 h-3.5 text-[#AD603D]" />
                     {rdsBalance} RDs Balance
                   </span>
                   {wishlistCount > 0 && (
-                    <p className="text-[11px] text-[#766B60] font-medium">
-                      {wishlistCount} item{wishlistCount === 1 ? '' : 's'} in wishlist
+                    <p className="text-[11px] text-[#766B60] font-medium tabular-nums">
+                      {wishlistCount} in wishlist
                     </p>
                   )}
                 </div>
@@ -750,11 +810,11 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
             </div>
           </motion.div>
 
-          {/* Signed-in Menu List */}
           <div className="rounded-2xl bg-bg-secondary border border-border-main/40 overflow-hidden divide-y divide-border-main/30 shadow-xs">
             {signedInMenuItems.map(({ id, label, subtitle, icon: Icon }) => (
               <button
                 key={id}
+                type="button"
                 onClick={() => setActiveSection(id)}
                 className="w-full px-5 py-4 flex items-center justify-between gap-3 text-left hover:bg-bg-primary/60 transition-colors"
               >
@@ -772,8 +832,8 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
             ))}
           </div>
 
-          {/* Log out */}
           <button
+            type="button"
             onClick={() => {
               setShowAuth(false);
               setActiveSection(null);

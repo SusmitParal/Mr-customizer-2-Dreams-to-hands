@@ -1,5 +1,23 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Home, Brush, ShoppingBag, User, Search, Heart, Loader2, Pencil, Info, ArrowRight, Check, Coins, MapPin, X, ChevronDown } from 'lucide-react';
+import {
+  Home,
+  Brush,
+  ShoppingBag,
+  User,
+  Search,
+  Heart,
+  Loader2,
+  Pencil,
+  Info,
+  ArrowRight,
+  Check,
+  Coins,
+  MapPin,
+  X,
+  ChevronDown,
+  ChevronRight,
+  Sliders,
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shop } from './components/Shop';
 import { ProductDetail } from './components/ProductDetail';
@@ -9,18 +27,34 @@ import { AddressLocator } from './components/AddressLocator';
 import { SearchView } from './components/SearchView';
 import { QuantityControl } from './components/QuantityControl';
 import { CompleteProfileGate } from './components/CompleteProfileGate';
+import { ProductVisual, getCategoryIcon } from './components/ProductVisual';
 
-import { Product, CartItem, Customization, Order, SavedAddress } from './types';
-import { PRODUCTS as MOCK_PRODUCTS } from './data';
+import {
+  AppConfig,
+  CartItem,
+  Customization,
+  Order,
+  Product,
+  SavedAddress,
+  StudioDesign,
+} from './types';
+import { DEFAULT_APP_CONFIG, STUDIO_CATEGORIES } from './data';
 import { auth } from './firebase';
-import { onAuthStateChanged, signOut as firebaseSignOut, User as FirebaseUser } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signOut as firebaseSignOut,
+  User as FirebaseUser,
+} from 'firebase/auth';
 import {
   testFirestoreConnection,
-  loadUserDocument,
+  checkIsAdminUser,
+  subscribeToAppConfig,
+  subscribeToCatalogProducts,
+  subscribeToUserDocument,
+  subscribeToUserOrders,
+  subscribeToUserDesigns,
   saveUserDocument,
-  loadUserOrders,
   createUserOrder,
-  loadCatalogProducts,
   CompletedProfileData,
 } from './lib/firestore';
 
@@ -48,6 +82,10 @@ export default function App() {
     }
   });
   const [showSplash, setShowSplash] = useState(true);
+  const [appConfig, setAppConfig] = useState<AppConfig>(DEFAULT_APP_CONFIG);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [productDetailTab, setProductDetailTab] = useState<'info' | 'customize'>('info');
   const [editingCartIndex, setEditingCartIndex] = useState<number | null>(null);
@@ -57,6 +95,10 @@ export default function App() {
     goToCartOnConfirm: boolean;
   } | null>(null);
   const [confirmedAsPrintedIds, setConfirmedAsPrintedIds] = useState<string[]>([]);
+
+  const [studioInitialCategory, setStudioInitialCategory] = useState<string | null>(null);
+  const [searchInitialCategory, setSearchInitialCategory] = useState<string | null>(null);
+
   const [cart, setCart] = useState<CartItem[]>([]);
   const [wishlist, setWishlist] = useState<string[]>(() => {
     try {
@@ -66,14 +108,18 @@ export default function App() {
       return [];
     }
   });
-  const [products, setProducts] = useState<Product[]>(MOCK_PRODUCTS);
-  const [loading, setLoading] = useState(true);
+  const [searchHistory, setSearchHistory] = useState<string[]>([]);
+  const [savedPayments, setSavedPayments] = useState<string[]>([]);
+
   const [user, setUser] = useState<AppUser | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersCount, setOrdersCount] = useState(0);
+  const [savedDesigns, setSavedDesigns] = useState<StudioDesign[]>([]);
   const [userLocation, setUserLocation] = useState<string>('');
   const [defaultAddress, setDefaultAddress] = useState<SavedAddress | null>(null);
   const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
@@ -82,8 +128,25 @@ export default function App() {
   const [useRds, setUseRds] = useState(true);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
   const [authResolved, setAuthResolved] = useState(false);
+
   const firestoreHydratedUidRef = useRef<string | null>(null);
+  const skipNextCartSyncRef = useRef(false);
   const hasAutoPromptedLocationRef = useRef(false);
+  const cartRef = useRef<CartItem[]>(cart);
+  const wishlistRef = useRef<string[]>(wishlist);
+  const welcomeRdsRef = useRef<number>(appConfig.welcomeRds);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    wishlistRef.current = wishlist;
+  }, [wishlist]);
+
+  useEffect(() => {
+    welcomeRdsRef.current = appConfig.welcomeRds;
+  }, [appConfig.welcomeRds]);
 
   const notify = (msg: string) => {
     setToastMessage(msg);
@@ -93,26 +156,28 @@ export default function App() {
   };
 
   useEffect(() => {
-    const handleSetTab = (e: any) => setActiveTab(e.detail);
+    const handleSetTab = (e: Event) => {
+      const detail = (e as CustomEvent<Tab>).detail;
+      setActiveTab(detail);
+    };
     window.addEventListener('set-tab', handleSetTab);
     return () => window.removeEventListener('set-tab', handleSetTab);
   }, []);
 
   const mapFirebaseUser = (fbUser: FirebaseUser | null): AppUser | null => {
     if (!fbUser) return null;
-    const savedOnboarded = localStorage.getItem('mr_customizer_onboarded') === 'true';
     const savedLoc = localStorage.getItem(`mr_customizer_loc_${fbUser.uid}`) || '';
     const savedName = localStorage.getItem(`mr_customizer_name_${fbUser.uid}`) || '';
     const savedDefaultRaw = localStorage.getItem(`mr_customizer_default_addr_${fbUser.uid}`);
     if (savedDefaultRaw) {
       try {
         const parsed = JSON.parse(savedDefaultRaw) as SavedAddress;
-        setDefaultAddress(parsed);
+        setDefaultAddress((prev) => prev || parsed);
       } catch {
         // Ignore parse error
       }
     }
-    if (savedLoc) setUserLocation(savedLoc);
+    if (savedLoc) setUserLocation((prev) => prev || savedLoc);
     return {
       id: fbUser.uid,
       email: fbUser.email,
@@ -120,8 +185,17 @@ export default function App() {
       fullName: savedName || fbUser.displayName || fbUser.phoneNumber || 'Studio Member',
       photoURL: fbUser.photoURL || null,
       location: savedLoc || undefined,
-      onboarded: savedOnboarded || true,
+      onboarded: true,
     };
+  };
+
+  const handleSetTheme = (nextTheme: 'light' | 'dark') => {
+    setTheme(nextTheme);
+    if (user) {
+      void saveUserDocument(user.id, { theme: nextTheme }).catch(() => {
+        notify('Could not sync theme preference to Firebase.');
+      });
+    }
   };
 
   const handleUpdateName = (newName: string) => {
@@ -132,37 +206,66 @@ export default function App() {
       // Ignore storage error
     }
     setUser((prev) => (prev ? { ...prev, fullName: newName } : prev));
-    void saveUserDocument(user.id, { fullName: newName, name: newName }).catch(() => {});
-    notify('Name updated!');
+    void saveUserDocument(user.id, { fullName: newName, name: newName })
+      .then(() => notify('Name updated!'))
+      .catch(() => notify('Could not save name to Firebase.'));
   };
 
+  const handleSaveSearchHistory = (nextHistory: string[]) => {
+    setSearchHistory(nextHistory);
+    if (user) {
+      void saveUserDocument(user.id, { searchHistory: nextHistory }).catch(() => {});
+    }
+  };
+
+  // Global Firebase listeners (AppConfig, Catalog Products, Auth + User Live Sync)
   useEffect(() => {
     void testFirestoreConnection();
 
-    loadCatalogProducts()
-      .then((remoteProducts) => {
-        if (remoteProducts && remoteProducts.length > 0) {
-          setProducts(remoteProducts);
-        }
-      })
-      .catch(() => {
-        // Fallback to local catalog products
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+    const unsubConfig = subscribeToAppConfig(
+      (cfg) => setAppConfig(cfg),
+      () => {}
+    );
 
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+    const unsubProducts = subscribeToCatalogProducts(
+      (list) => {
+        setProducts(list);
+        setLoading(false);
+      },
+      () => {
+        setLoading(false);
+      }
+    );
+
+    let unsubUserDoc: (() => void) | null = null;
+    let unsubOrders: (() => void) | null = null;
+    let unsubDesigns: (() => void) | null = null;
+
+    const cleanupUserSubs = () => {
+      unsubUserDoc?.();
+      unsubUserDoc = null;
+      unsubOrders?.();
+      unsubOrders = null;
+      unsubDesigns?.();
+      unsubDesigns = null;
+    };
+
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      cleanupUserSubs();
+
       if (!fbUser) {
         firestoreHydratedUidRef.current = null;
         setIncompleteGoogleUser(null);
         setCheckingProfile(false);
-        handleUserChange(null);
+        setIsAdmin(false);
+        setUser(null);
+        setShowOnboarding(false);
         setDefaultAddress(null);
         setSavedAddresses([]);
         setUserLocation('');
         setOrders([]);
         setOrdersCount(0);
+        setSavedDesigns([]);
         setAuthResolved(true);
         return;
       }
@@ -170,98 +273,125 @@ export default function App() {
       const isGoogleUser = fbUser.providerData.some((p) => p.providerId === 'google.com');
       setCheckingProfile(true);
 
-      try {
-        const remoteDoc = await loadUserDocument(fbUser.uid);
+      const adminFlag = await checkIsAdminUser(fbUser);
+      setIsAdmin(adminFlag);
 
-        if (isGoogleUser && (!remoteDoc || remoteDoc.profileCompleted !== true)) {
-          firestoreHydratedUidRef.current = null;
-          setUser(null);
-          setOrders([]);
-          setOrdersCount(0);
-          setIncompleteGoogleUser(fbUser);
-          setCheckingProfile(false);
-          return;
-        }
+      let resolvedInitialDoc = false;
 
-        setIncompleteGoogleUser(null);
-        const mapped = mapFirebaseUser(fbUser);
-        if (mapped && remoteDoc) {
-          mapped.fullName = remoteDoc.name || remoteDoc.fullName || mapped.fullName;
-          mapped.phone = remoteDoc.phone || mapped.phone;
-          mapped.photoURL = fbUser.photoURL || remoteDoc.photoURL || mapped.photoURL || null;
-          mapped.coins = remoteDoc.coins;
-        }
-        handleUserChange(mapped);
-
-        const remoteOrders = await loadUserOrders(fbUser.uid);
-
-        if (remoteDoc) {
-          if (remoteDoc.defaultAddress) {
-            setDefaultAddress(remoteDoc.defaultAddress);
-            setUserLocation(
-              remoteDoc.defaultAddress.formattedAddress || remoteDoc.location || ''
-            );
-          } else if (remoteDoc.location) {
-            setUserLocation(remoteDoc.location);
+      unsubUserDoc = subscribeToUserDocument(
+        fbUser.uid,
+        (remoteDoc) => {
+          if (isGoogleUser && (!remoteDoc || remoteDoc.profileCompleted !== true)) {
+            firestoreHydratedUidRef.current = null;
+            setUser(null);
+            setOrders([]);
+            setOrdersCount(0);
+            setSavedDesigns([]);
+            setIncompleteGoogleUser(fbUser);
+            setCheckingProfile(false);
+            setAuthResolved(true);
+            return;
           }
-          if (Array.isArray(remoteDoc.addresses)) {
-            setSavedAddresses(remoteDoc.addresses);
+
+          setIncompleteGoogleUser(null);
+          const mapped = mapFirebaseUser(fbUser);
+          if (mapped && remoteDoc) {
+            mapped.fullName = remoteDoc.name || remoteDoc.fullName || mapped.fullName;
+            mapped.phone = remoteDoc.phone || mapped.phone;
+            mapped.photoURL = fbUser.photoURL || remoteDoc.photoURL || mapped.photoURL || null;
+            mapped.coins = remoteDoc.coins;
+            mapped.location = remoteDoc.location || mapped.location;
           }
-          if (remoteDoc.currency) {
-            try {
-              localStorage.setItem('mr_customizer_currency', remoteDoc.currency);
-            } catch {
-              // Ignore storage error
-            }
-          }
-          if (Array.isArray(remoteDoc.savedPayments)) {
-            try {
-              localStorage.setItem(
-                'mr_customizer_payments',
-                JSON.stringify(remoteDoc.savedPayments)
+
+          setHeaderAvatarError(false);
+          setUser(mapped);
+          setShowOnboarding(false);
+
+          if (remoteDoc) {
+            if (remoteDoc.defaultAddress) {
+              setDefaultAddress(remoteDoc.defaultAddress);
+              setUserLocation(
+                remoteDoc.defaultAddress.formattedAddress || remoteDoc.location || ''
               );
-            } catch {
-              // Ignore storage error
+            } else if (remoteDoc.location) {
+              setUserLocation(remoteDoc.location);
             }
+            if (Array.isArray(remoteDoc.addresses)) {
+              setSavedAddresses(remoteDoc.addresses);
+            }
+            if (remoteDoc.theme === 'light' || remoteDoc.theme === 'dark') {
+              setTheme(remoteDoc.theme);
+            }
+            if (Array.isArray(remoteDoc.savedPayments)) {
+              setSavedPayments(remoteDoc.savedPayments);
+              try {
+                localStorage.setItem(
+                  'mr_customizer_payments',
+                  JSON.stringify(remoteDoc.savedPayments)
+                );
+              } catch {
+                // Ignore storage error
+              }
+            }
+            if (Array.isArray(remoteDoc.searchHistory)) {
+              setSearchHistory(remoteDoc.searchHistory);
+            }
+            if (Array.isArray(remoteDoc.wishlist)) {
+              if (resolvedInitialDoc || remoteDoc.wishlist.length > 0 || wishlistRef.current.length === 0) {
+                skipNextCartSyncRef.current = true;
+                setWishlist(remoteDoc.wishlist);
+              }
+            }
+            if (Array.isArray(remoteDoc.cart)) {
+              if (resolvedInitialDoc || remoteDoc.cart.length > 0 || cartRef.current.length === 0) {
+                skipNextCartSyncRef.current = true;
+                setCart(remoteDoc.cart);
+              }
+            }
+          } else if (mapped && !isGoogleUser && !resolvedInitialDoc) {
+            void saveUserDocument(fbUser.uid, {
+              fullName: mapped.fullName,
+              email: mapped.email ?? null,
+              phone: mapped.phone ?? null,
+              coins: welcomeRdsRef.current,
+              onboarded: true,
+            }).catch(() => {});
           }
-          if (Array.isArray(remoteDoc.wishlist) && remoteDoc.wishlist.length > 0) {
-            setWishlist((prev) => Array.from(new Set([...prev, ...remoteDoc.wishlist!])));
-          }
-          if (Array.isArray(remoteDoc.cart) && remoteDoc.cart.length > 0) {
-            setCart((prev) => (prev.length === 0 ? remoteDoc.cart! : prev));
-          }
-        } else if (mapped && !isGoogleUser) {
-          void saveUserDocument(fbUser.uid, {
-            fullName: mapped.fullName,
-            email: mapped.email ?? null,
-            phone: mapped.phone ?? null,
-            onboarded: true,
-          }).catch(() => {});
-        }
 
-        if (remoteOrders.length > 0) {
-          setOrders(remoteOrders);
-          const totalItemsOrdered = remoteOrders.reduce(
-            (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
-            0
-          );
-          setOrdersCount(totalItemsOrdered);
+          firestoreHydratedUidRef.current = fbUser.uid;
+          resolvedInitialDoc = true;
+          setCheckingProfile(false);
+          setAuthResolved(true);
+        },
+        () => {
+          setCheckingProfile(false);
+          setAuthResolved(true);
         }
+      );
 
-        firestoreHydratedUidRef.current = fbUser.uid;
-      } catch {
-        // Structured Firestore error already logged in handleFirestoreError
-      } finally {
-        setCheckingProfile(false);
-        setAuthResolved(true);
-      }
+      unsubOrders = subscribeToUserOrders(fbUser.uid, (remoteOrders) => {
+        setOrders(remoteOrders);
+        const totalItemsOrdered = remoteOrders.reduce(
+          (sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0),
+          0
+        );
+        setOrdersCount(totalItemsOrdered);
+      });
+
+      unsubDesigns = subscribeToUserDesigns(fbUser.uid, (designs) => {
+        setSavedDesigns(designs);
+      });
     });
 
     return () => {
-      unsubscribe();
+      unsubConfig();
+      unsubProducts();
+      cleanupUserSubs();
+      unsubAuth();
     };
   }, []);
 
+  // Auto prompt for location permission on first launch
   useEffect(() => {
     if (
       !authResolved ||
@@ -285,8 +415,13 @@ export default function App() {
     userLocation,
   ]);
 
+  // Sync cart & wishlist changes back to Firebase (debounced 1s)
   useEffect(() => {
     if (!user || firestoreHydratedUidRef.current !== user.id) return;
+    if (skipNextCartSyncRef.current) {
+      skipNextCartSyncRef.current = false;
+      return;
+    }
     const timer = setTimeout(() => {
       void saveUserDocument(user.id, { cart, wishlist }).catch(() => {});
     }, 1000);
@@ -305,19 +440,9 @@ export default function App() {
   useEffect(() => {
     const timer = setTimeout(() => {
       setShowSplash(false);
-    }, 2500);
+    }, 2200);
     return () => clearTimeout(timer);
   }, []);
-
-  const handleUserChange = (newUser: AppUser | null) => {
-    setHeaderAvatarError(false);
-    setUser(newUser);
-    if (newUser && !newUser.onboarded) {
-      setShowOnboarding(true);
-    } else {
-      setShowOnboarding(false);
-    }
-  };
 
   const refreshUser = () => {
     const fbUser = auth.currentUser;
@@ -330,7 +455,7 @@ export default function App() {
       setShowOnboarding(false);
       return;
     }
-    handleUserChange(mapFirebaseUser(fbUser));
+    setUser(mapFirebaseUser(fbUser));
   };
 
   const handleProfileGateCompleted = (profile: CompletedProfileData) => {
@@ -347,7 +472,7 @@ export default function App() {
     });
     firestoreHydratedUidRef.current = profile.uid;
     setShowOnboarding(false);
-    notify('Profile completed! 50 RDs added to your account.');
+    notify(`Profile completed! ${profile.coins} RDs added to your account.`);
   };
 
   const toggleWishlist = (productId: string, e?: React.MouseEvent) => {
@@ -396,7 +521,7 @@ export default function App() {
       if (idx === -1) {
         const newItem: CartItem = {
           ...product,
-          customization: { color: product.colors?.[0] || '#000000', isModified: false },
+          customization: { color: product.colors?.[0] || '#231F1C', isModified: false },
           quantity: safeQty,
         };
         return [...prev, newItem];
@@ -441,11 +566,25 @@ export default function App() {
     () => cart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0),
     [cart]
   );
+
+  const deliveryFeeApplied = useMemo(() => {
+    if (cart.length === 0) return 0;
+    if (appConfig.deliveryFee <= 0) return 0;
+    if (appConfig.freeDeliveryAbove > 0 && cartSubtotal >= appConfig.freeDeliveryAbove) return 0;
+    return appConfig.deliveryFee;
+  }, [cart.length, cartSubtotal, appConfig.deliveryFee, appConfig.freeDeliveryAbove]);
+
+  const grossOrderTotal = cartSubtotal + deliveryFeeApplied;
   const availableRds = Math.max(0, Math.floor(user?.coins ?? 0));
-  const rdsApplied = user && useRds ? Math.min(availableRds, cartSubtotal) : 0;
-  const finalPayableTotal = Math.max(0, cartSubtotal - rdsApplied);
+  const rdsApplied =
+    user && appConfig.enableRds && useRds ? Math.min(availableRds, grossOrderTotal) : 0;
+  const finalPayableTotal = Math.max(0, grossOrderTotal - rdsApplied);
 
   const handleCheckout = async () => {
+    if (!appConfig.enableOrders) {
+      notify('Order checkout is temporarily paused by store settings.');
+      return;
+    }
     if (!user || incompleteGoogleUser || checkingProfile) {
       notify('Please log in to complete checkout.');
       setActiveTab('profile');
@@ -453,50 +592,41 @@ export default function App() {
     }
     const currentCart = [...cart];
     const subtotalAmount = currentCart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0);
-    const rdsToRedeem = useRds ? Math.min(Math.max(0, Math.floor(user.coins ?? 0)), subtotalAmount) : 0;
-    const totalOrdered = currentCart.reduce((sum, item) => sum + item.quantity, 0);
+    const feeAmount =
+      appConfig.deliveryFee > 0 &&
+      !(appConfig.freeDeliveryAbove > 0 && subtotalAmount >= appConfig.freeDeliveryAbove)
+        ? appConfig.deliveryFee
+        : 0;
+    const gross = subtotalAmount + feeAmount;
+    const rdsToRedeem =
+      appConfig.enableRds && useRds
+        ? Math.min(Math.max(0, Math.floor(user.coins ?? 0)), gross)
+        : 0;
 
-    let orderResult: Awaited<ReturnType<typeof createUserOrder>> = null;
     try {
-      orderResult = await createUserOrder(
+      const orderResult = await createUserOrder(
         user.id,
         currentCart,
         subtotalAmount,
         defaultAddress?.formattedAddress || userLocation || user.location,
-        rdsToRedeem
+        rdsToRedeem,
+        feeAmount
+      );
+
+      if (typeof orderResult?.remainingRds === 'number') {
+        const nextRds = orderResult.remainingRds;
+        setUser((prev) => (prev ? { ...prev, coins: nextRds } : prev));
+      }
+      skipNextCartSyncRef.current = true;
+      setCart([]);
+      notify(
+        orderResult?.order.rdsUsed && orderResult.order.rdsUsed > 0
+          ? `Order saved to Firebase! ${orderResult.order.rdsUsed} RDs redeemed.`
+          : 'Order placed & synced to Firebase!'
       );
     } catch {
-      notify('Could not save order to cloud. Please try again.');
-      return;
+      notify('Could not save order to Firebase. Please check your connection or address.');
     }
-
-    const placedOrder: Order = orderResult?.order || {
-      id: `local-${Date.now()}`,
-      items: currentCart,
-      total: Math.max(0, subtotalAmount - rdsToRedeem),
-      subtotal: subtotalAmount,
-      rdsUsed: rdsToRedeem,
-      status: 'pending',
-      createdAt: new Date().toISOString(),
-    };
-
-    if (typeof orderResult?.remainingRds === 'number') {
-      const nextRds = orderResult.remainingRds;
-      setUser((prev) => (prev ? { ...prev, coins: nextRds } : prev));
-    } else if (rdsToRedeem === 0) {
-      void saveUserDocument(user.id, { cart: [] }).catch(() => {});
-    }
-
-    setOrders((prev) => [placedOrder, ...prev]);
-    setOrdersCount((c) => c + totalOrdered);
-    setCart([]);
-    notify(
-      placedOrder.rdsUsed && placedOrder.rdsUsed > 0
-        ? `Order placed! ${placedOrder.rdsUsed} RDs redeemed.`
-        : orderResult
-        ? 'Order saved & placed!'
-        : 'Order placed!'
-    );
   };
 
   const handleLogout = async () => {
@@ -505,13 +635,6 @@ export default function App() {
     } catch {
       // Ignore signout error
     }
-    firestoreHydratedUidRef.current = null;
-    setUser(null);
-    setDefaultAddress(null);
-    setSavedAddresses([]);
-    setUserLocation('');
-    setOrders([]);
-    setOrdersCount(0);
     notify('Logged out safely.');
   };
 
@@ -537,12 +660,16 @@ export default function App() {
       } catch {
         // Ignore storage error
       }
-      await saveUserDocument(user.id, {
-        defaultAddress: address,
-        addresses: nextAddresses,
-        location: address.formattedAddress,
-      });
-      notify(`Delivery address saved (${address.label})`);
+      try {
+        await saveUserDocument(user.id, {
+          defaultAddress: address,
+          addresses: nextAddresses,
+          location: address.formattedAddress,
+        });
+        notify(`Delivery address saved (${address.label})`);
+      } catch {
+        notify('Could not save address to Firebase.');
+      }
     } else {
       notify('Delivery area selected! Sign in to save it to your account.');
     }
@@ -563,7 +690,7 @@ export default function App() {
       void saveUserDocument(user.id, {
         defaultAddress: address,
         location: address.formattedAddress,
-      }).catch(() => {});
+      }).catch(() => notify('Could not sync active address.'));
     }
     notify(`Active address switched to ${address.label}`);
   };
@@ -573,7 +700,7 @@ export default function App() {
       customization.isModified ||
         customization.overlayImage ||
         customization.text?.trim() ||
-        customization.color !== (product.colors?.[0] || '#000000')
+        customization.color !== (product.colors?.[0] || '#231F1C')
     );
     const normalizedCustomization: Customization = {
       ...customization,
@@ -647,17 +774,25 @@ export default function App() {
   const groupedProducts = useMemo(() => {
     const groups: Record<string, Product[]> = {};
     products.forEach((product) => {
-      const tag = product.category || 'Featured';
+      const tag = product.category || 'Catalog';
       if (!groups[tag]) groups[tag] = [];
       groups[tag].push(product);
     });
     return Object.entries(groups);
   }, [products]);
 
+  const homeStudioTemplates = useMemo(() => {
+    const list =
+      appConfig.featuredCategories && appConfig.featuredCategories.length > 0
+        ? appConfig.featuredCategories
+        : STUDIO_CATEGORIES.slice(0, 6);
+    return list.slice(0, 8);
+  }, [appConfig.featuredCategories]);
+
   const navItems = [
     { id: 'home', icon: Home, label: 'Home' },
     { id: 'search', icon: Search, label: 'Search' },
-    { id: 'studio', icon: Brush, label: 'Studio' }
+    ...(appConfig.enableStudio ? [{ id: 'studio', icon: Brush, label: 'Studio' }] : []),
   ];
 
   useEffect(() => {
@@ -670,10 +805,15 @@ export default function App() {
     }
 
     if (productId && products.length > 0) {
-      const product = products.find(p => p.id === productId);
+      const product = products.find((p) => p.id === productId);
       if (product) setSelectedProduct(product);
     }
   }, [products]);
+
+  const openStudioForCategory = (category: string) => {
+    setStudioInitialCategory(category);
+    setActiveTab('studio');
+  };
 
   return (
     <div className="min-h-screen bg-bg-primary text-text-main selection:bg-brand-pink/20 font-sans antialiased">
@@ -682,106 +822,116 @@ export default function App() {
           <motion.div
             initial={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.8, ease: "easeInOut" }}
+            transition={{ duration: 0.7, ease: 'easeInOut' }}
             className="fixed inset-0 z-[100] bg-[#121212] flex flex-col items-center justify-center p-8"
           >
             <motion.div
-              initial={{ scale: 0.8, opacity: 0 }}
+              initial={{ scale: 0.85, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
-              transition={{ 
-                duration: 1.2, 
-                ease: [0.22, 1, 0.36, 1],
-                delay: 0.2
-              }}
+              transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1], delay: 0.1 }}
               className="relative p-2"
             >
-              <div className="absolute inset-0 bg-accent-primary/25 blur-[100px] rounded-full scale-150 animate-pulse" />
-              <div className="relative z-10 w-64 h-64 rounded-full overflow-hidden border-2 border-accent-highlight/30 shadow-[0_0_55px_rgba(206,137,102,0.28)]">
-                <img 
-                  src="/logo.png" 
-                  alt="Mr. Customizer Logo" 
+              <div className="relative z-10 w-56 h-56 rounded-full overflow-hidden border-2 border-accent-highlight/30 shadow-[0_0_55px_rgba(206,137,102,0.28)]">
+                <img
+                  src="/logo.png"
+                  alt="Mr. Customizer Logo"
                   className="w-full h-full object-cover"
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo.jpg'; }}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = '/logo.jpg';
+                  }}
                 />
               </div>
             </motion.div>
             <motion.div
-              initial={{ y: 20, opacity: 0 }}
+              initial={{ y: 16, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
-              transition={{ delay: 0.8, duration: 0.8 }}
-              className="mt-12 text-center max-w-xs"
+              transition={{ delay: 0.5, duration: 0.7 }}
+              className="mt-10 text-center max-w-xs"
             >
-              <h1 className="text-3xl font-black tracking-[0.3em] text-white uppercase mb-3">MR CUSTOMIZER</h1>
-              <p className="text-[10px] font-black tracking-[0.2em] text-white/40 uppercase mb-4 leading-relaxed">
-                Drives from dreams to hands
+              <h1 className="text-2xl font-black tracking-[0.26em] text-white uppercase mb-2">
+                {appConfig.storeName}
+              </h1>
+              <p className="text-[11px] font-bold tracking-[0.18em] text-white/50 uppercase mb-4">
+                {appConfig.tagline}
               </p>
-              <div className="h-1 w-16 copper-sheen mx-auto rounded-full shadow-[0_0_14px_rgba(206,137,102,0.65)]" />
+              <div className="h-1 w-14 copper-sheen mx-auto rounded-full" />
             </motion.div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {activeTab !== 'studio' && (
-        <header className="sticky top-0 z-40 bg-bg-primary/90 backdrop-blur-2xl border-b border-border-main/30 px-5 pt-3 pb-2.5 max-w-lg mx-auto space-y-2">
+        <header className="sticky top-0 z-40 bg-bg-primary/92 backdrop-blur-2xl border-b border-border-main/40 px-5 pt-3 pb-2.5 max-w-lg mx-auto space-y-2">
           <div className="flex justify-between items-center">
             <div className="flex-1 flex items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveTab('profile');
-                  setSelectedProduct(null);
-                }}
-                aria-label="RDs Balance"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-bg-secondary border border-accent-primary/30 text-text-main hover:border-accent-primary transition-all active:scale-95 shadow-xs"
-              >
-                <Coins className="w-3.5 h-3.5 text-accent-primary shrink-0" />
-                <span className="text-[11px] font-black tracking-tight whitespace-nowrap">
-                  {availableRds} RDs
-                </span>
-              </button>
+              {appConfig.enableRds && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('profile');
+                    setSelectedProduct(null);
+                  }}
+                  aria-label="RDs Balance"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-bg-secondary border border-accent-primary/30 text-text-main hover:border-accent-primary transition-all active:scale-95 shadow-xs"
+                >
+                  <Coins className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+                  <span className="text-[11px] font-black tracking-tight whitespace-nowrap tabular-nums">
+                    {availableRds} RDs
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="flex flex-col items-center gap-1 flex-1">
               <div className="w-9 h-9 rounded-full overflow-hidden border-2 border-accent-border/20 shadow-md p-0.5 bg-white/5 backdrop-blur-sm">
                 <img
                   src="/logo.png"
-                  alt="Logo"
+                  alt={appConfig.storeName}
                   className="w-full h-full object-cover rounded-full"
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo.jpg'; }}
+                  onError={(e) => {
+                    (e.currentTarget as HTMLImageElement).src = '/logo.jpg';
+                  }}
                 />
               </div>
               <div className="flex items-center gap-1.5">
-                <span className="text-[10px] font-black tracking-[0.28em] text-text-main uppercase leading-none">MR</span>
-                <span className="text-[10px] font-black tracking-[0.28em] text-accent-primary uppercase leading-none">CUSTOMIZER</span>
+                <span className="text-[10px] font-black tracking-[0.26em] text-text-main uppercase leading-none whitespace-nowrap">
+                  {appConfig.storeName}
+                </span>
               </div>
             </div>
 
             <div className="flex-1 flex justify-end items-center gap-1.5">
               <button
+                type="button"
                 onClick={() => {
                   setActiveTab('cart');
                   setSelectedProduct(null);
                 }}
                 aria-label="Cart"
                 className={`relative p-2 transition-all active:scale-90 ${
-                  activeTab === 'cart' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
+                  activeTab === 'cart'
+                    ? 'text-accent-primary'
+                    : 'text-text-main hover:text-accent-primary'
                 }`}
               >
                 <ShoppingBag className="w-5 h-5 stroke-[1.8]" />
                 {cart.length > 0 && (
-                  <span className="absolute top-1 right-1 w-3.5 h-3.5 copper-btn text-[8px] font-black rounded-full flex items-center justify-center">
+                  <span className="absolute top-1 right-1 w-3.5 h-3.5 copper-btn text-[8px] font-black rounded-full flex items-center justify-center tabular-nums">
                     {cart.reduce((acc, item) => acc + item.quantity, 0)}
                   </span>
                 )}
               </button>
               <button
+                type="button"
                 onClick={() => {
                   setActiveTab('profile');
                   setSelectedProduct(null);
                 }}
                 aria-label="Profile"
                 className={`relative p-1.5 transition-all active:scale-90 ${
-                  activeTab === 'profile' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
+                  activeTab === 'profile'
+                    ? 'text-accent-primary'
+                    : 'text-text-main hover:text-accent-primary'
                 }`}
               >
                 {user?.photoURL && !headerAvatarError ? (
@@ -819,7 +969,9 @@ export default function App() {
               </span>
               <span className="text-[11px] font-black text-text-main truncate">
                 {defaultAddress
-                  ? `${defaultAddress.label} • ${defaultAddress.area || defaultAddress.city}${defaultAddress.pincode ? ` - ${defaultAddress.pincode}` : ''}`
+                  ? `${defaultAddress.label} · ${defaultAddress.area || defaultAddress.city}${
+                      defaultAddress.pincode ? ` - ${defaultAddress.pincode}` : ''
+                    }`
                   : userLocation || 'Select delivery location'}
               </span>
             </div>
@@ -828,100 +980,281 @@ export default function App() {
         </header>
       )}
 
-      <main className={`relative z-10 max-w-lg mx-auto min-h-screen ${activeTab === 'studio' ? 'pb-0' : 'pb-32'}`}>
+      <main
+        className={`relative z-10 max-w-lg mx-auto min-h-screen ${
+          activeTab === 'studio' ? 'pb-0' : 'pb-32'
+        }`}
+      >
         <AnimatePresence mode="wait">
           {activeTab === 'home' && (
             <motion.div
               key="home"
-              layout
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
-              className="p-5 pt-4 space-y-7"
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              transition={{ duration: 0.22 }}
+              className="p-5 pt-4 space-y-6"
             >
-              {loading ? (
-                <div className="py-24 flex justify-center items-center">
-                  <Loader2 className="w-6 h-6 text-accent-primary animate-spin opacity-50" />
+              {appConfig.maintenanceMode && !isAdmin ? (
+                <div className="rounded-3xl bg-bg-secondary border border-border-main p-8 text-center space-y-3 mt-6">
+                  <h2 className="text-xl font-black text-text-main">Studio Maintenance</h2>
+                  <p className="text-sm text-text-muted leading-relaxed">
+                    We are updating our catalog and 3D workshop. Please check back shortly.
+                  </p>
                 </div>
               ) : (
-                groupedProducts.map(([categoryTag, items]) => (
-                  <section key={categoryTag} className="space-y-3">
-                    <div className="flex items-center justify-between px-0.5">
-                      <div className="inline-flex items-center gap-2">
-                        <span className="px-3.5 py-1 rounded-full bg-gradient-to-r from-accent-primary/14 to-accent-highlight/12 border border-accent-primary/30 text-[11px] font-black uppercase tracking-[0.16em] text-accent-border shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]">
-                          {categoryTag}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-bold text-text-muted uppercase tracking-widest">
-                        {items.length} items
-                      </span>
+                <>
+                  {appConfig.announcement && (
+                    <div className="px-4 py-2.5 rounded-xl bg-bg-secondary border border-accent-primary/30 text-xs font-semibold text-text-main">
+                      {appConfig.announcement}
                     </div>
+                  )}
 
-                    <div className="flex overflow-x-auto gap-3.5 pb-2 -mx-5 px-5 no-scrollbar snap-x snap-mandatory scroll-smooth">
-                      {items.map((product) => {
-                        const qty = getCartQuantity(product.id);
-                        return (
-                          <div
-                            key={product.id}
-                            className="w-[158px] shrink-0 snap-start bg-bg-secondary border border-border-main rounded-2xl overflow-hidden flex flex-col shadow-[0_6px_18px_-12px_rgba(122,59,33,0.22)] hover:border-accent-primary/50 transition-colors"
+                  {/* Clean Editorial Studio Hero */}
+                  <section className="rounded-3xl bg-bg-secondary border border-border-main overflow-hidden shadow-xs">
+                    <div className="h-1 w-full copper-sheen" />
+                    <div className="p-6 space-y-4">
+                      <div className="space-y-1.5">
+                        <p className="text-xs font-semibold text-accent-border">
+                          {appConfig.storeName} · {appConfig.tagline}
+                        </p>
+                        <h2 className="text-2xl font-black tracking-tight text-text-main leading-tight text-balance">
+                          {appConfig.heroTitle}
+                        </h2>
+                        <p className="text-sm text-text-muted leading-relaxed">
+                          {appConfig.heroSubtitle}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-2.5 pt-1">
+                        {appConfig.enableStudio && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStudioInitialCategory(null);
+                              setActiveTab('studio');
+                            }}
+                            className="h-11 px-5 rounded-xl copper-btn text-xs font-bold inline-flex items-center gap-2 active:scale-95"
                           >
-                            <div
-                              className="h-28 relative cursor-pointer overflow-hidden bg-bg-primary"
-                              onClick={() => openProductDetail(product, 'info')}
-                            >
-                              <img
-                                src={product.image_url || product.image}
-                                className="w-full h-full object-cover"
-                                alt={product.name}
-                                referrerPolicy="no-referrer"
-                              />
-                              <button
-                                onClick={(e) => toggleWishlist(product.id, e)}
-                                aria-label="Toggle wishlist"
-                                className={`absolute top-2 right-2 p-1.5 rounded-full backdrop-blur-md transition-colors ${
-                                  wishlist.includes(product.id)
-                                    ? 'copper-btn'
-                                    : 'bg-bg-primary/88 text-text-main/75 hover:text-accent-primary'
-                                }`}
-                              >
-                                <Heart className={`w-3.5 h-3.5 ${wishlist.includes(product.id) ? 'fill-current' : ''}`} />
-                              </button>
-                            </div>
-
-                            <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
-                              <div>
-                                <h4
-                                  onClick={() => openProductDetail(product, 'info')}
-                                  className="font-bold text-xs truncate text-text-main cursor-pointer"
-                                >
-                                  {product.name}
-                                </h4>
-                                <p className="text-sm font-black text-text-main mt-0.5">₹{product.price}</p>
-                              </div>
-
-                              {qty > 0 ? (
-                                <QuantityControl
-                                  quantity={qty}
-                                  onChange={(nextQty) => setCartQuantity(product, nextQty)}
-                                  min={0}
-                                  compact
-                                />
-                              ) : (
-                                <button
-                                  onClick={() => updateCartQuantity(product, 1)}
-                                  className="w-full h-9 rounded-xl copper-btn text-[11px] font-black uppercase tracking-wider active:scale-95"
-                                >
-                                  Add to Cart
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
+                            <Brush className="w-4 h-4" />
+                            Open 3D Studio
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('shop')}
+                          className="h-11 px-4 rounded-xl bg-bg-primary border border-border-main hover:border-accent-primary/50 text-xs font-bold text-text-main inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          Categories
+                          <ChevronRight className="w-3.5 h-3.5 text-text-muted" />
+                        </button>
+                      </div>
                     </div>
                   </section>
-                ))
+
+                  {/* Live Firebase Products OR Clean Studio Templates */}
+                  {loading ? (
+                    <div className="py-16 flex justify-center items-center">
+                      <Loader2 className="w-6 h-6 text-accent-primary animate-spin opacity-60" />
+                    </div>
+                  ) : products.length > 0 ? (
+                    <div className="space-y-6">
+                      {groupedProducts.map(([categoryTag, items]) => (
+                        <section key={categoryTag} className="space-y-3">
+                          <div className="flex items-baseline justify-between px-0.5">
+                            <h3 className="text-sm font-black tracking-tight text-text-main">
+                              {categoryTag}
+                            </h3>
+                            <span className="text-xs font-medium text-text-muted tabular-nums">
+                              {items.length} {items.length === 1 ? 'item' : 'items'}
+                            </span>
+                          </div>
+
+                          <div className="flex overflow-x-auto gap-3.5 pb-2 -mx-5 px-5 no-scrollbar snap-x snap-mandatory scroll-smooth">
+                            {items.map((product) => {
+                              const qty = getCartQuantity(product.id);
+                              return (
+                                <div
+                                  key={product.id}
+                                  className="w-[160px] shrink-0 snap-start bg-bg-secondary border border-border-main rounded-2xl overflow-hidden flex flex-col hover:border-accent-primary/50 transition-colors"
+                                >
+                                  <div
+                                    className="h-28 relative cursor-pointer overflow-hidden bg-bg-primary"
+                                    onClick={() => openProductDetail(product, 'info')}
+                                  >
+                                    <ProductVisual
+                                      image={product.image}
+                                      imageUrl={product.image_url}
+                                      name={product.name}
+                                      category={product.category}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={(e) => toggleWishlist(product.id, e)}
+                                      aria-label="Toggle wishlist"
+                                      className={`absolute top-2 right-2 p-1.5 rounded-full backdrop-blur-md transition-colors ${
+                                        wishlist.includes(product.id)
+                                          ? 'copper-btn'
+                                          : 'bg-bg-primary/88 text-text-main/75 hover:text-accent-primary'
+                                      }`}
+                                    >
+                                      <Heart
+                                        className={`w-3.5 h-3.5 ${
+                                          wishlist.includes(product.id) ? 'fill-current' : ''
+                                        }`}
+                                      />
+                                    </button>
+                                  </div>
+
+                                  <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                                    <div>
+                                      <h4
+                                        onClick={() => openProductDetail(product, 'info')}
+                                        className="font-bold text-xs truncate text-text-main cursor-pointer"
+                                      >
+                                        {product.name}
+                                      </h4>
+                                      <p className="text-sm font-black text-text-main mt-0.5 tabular-nums">
+                                        {product.price > 0 ? `₹${product.price}` : 'Custom Order'}
+                                      </p>
+                                    </div>
+
+                                    {qty > 0 ? (
+                                      <QuantityControl
+                                        quantity={qty}
+                                        onChange={(nextQty) => setCartQuantity(product, nextQty)}
+                                        min={0}
+                                        compact
+                                      />
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => updateCartQuantity(product, 1)}
+                                        className="w-full h-9 rounded-xl copper-btn text-xs font-bold active:scale-95"
+                                      >
+                                        Add to Cart
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      ))}
+                    </div>
+                  ) : (
+                    <section className="space-y-3">
+                      <div className="flex items-baseline justify-between px-0.5">
+                        <h3 className="text-sm font-black tracking-tight text-text-main">
+                          Start Customizing
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('shop')}
+                          className="text-xs font-bold text-accent-primary hover:underline"
+                        >
+                          All categories
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-3">
+                        {homeStudioTemplates.map((cat) => {
+                          const Icon = getCategoryIcon(cat);
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => openStudioForCategory(cat)}
+                              className="group text-left rounded-2xl bg-bg-secondary border border-border-main hover:border-accent-primary/60 p-4 flex items-center gap-3 transition-all active:scale-[0.98]"
+                            >
+                              <div className="w-10 h-10 rounded-xl bg-bg-primary border border-border-main flex items-center justify-center shrink-0 text-accent-primary">
+                                <Icon className="w-5 h-5 stroke-[1.75]" />
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-bold text-text-main truncate">{cat}</p>
+                                <p className="text-[11px] text-text-muted">3D Studio</p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Saved 3D Designs Synced from Firebase */}
+                  {user && savedDesigns.length > 0 && (
+                    <section className="space-y-3">
+                      <div className="flex items-baseline justify-between px-0.5">
+                        <h3 className="text-sm font-black tracking-tight text-text-main">
+                          Your Saved 3D Designs
+                        </h3>
+                        <span className="text-xs text-text-muted tabular-nums">
+                          {savedDesigns.length}
+                        </span>
+                      </div>
+
+                      <div className="flex overflow-x-auto gap-3 pb-1 -mx-5 px-5 no-scrollbar">
+                        {savedDesigns.slice(0, 6).map((design) => (
+                          <button
+                            key={design.id}
+                            type="button"
+                            onClick={() => openStudioForCategory(design.category)}
+                            className="w-44 shrink-0 text-left rounded-2xl bg-bg-secondary border border-border-main hover:border-accent-primary/50 p-3.5 space-y-2 transition-colors"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span
+                                className="w-5 h-5 rounded-full border border-border-main"
+                                style={{ backgroundColor: design.baseColor }}
+                              />
+                              <ChevronRight className="w-3.5 h-3.5 text-text-muted" />
+                            </div>
+                            <div>
+                              <p className="text-xs font-bold text-text-main truncate">
+                                {design.category}
+                              </p>
+                              <p className="text-[11px] text-text-muted truncate">
+                                {design.customText || 'Custom finish'}
+                              </p>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {/* Clean Studio Pillars */}
+                  <section className="grid grid-cols-3 gap-2.5 pt-1">
+                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-3.5">
+                      <p className="text-xs font-bold text-text-main">Live 3D</p>
+                      <p className="text-[11px] text-text-muted mt-0.5">Real-time preview</p>
+                    </div>
+                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-3.5">
+                      <p className="text-xs font-bold text-text-main">Cloud Sync</p>
+                      <p className="text-[11px] text-text-muted mt-0.5">Saved in Firebase</p>
+                    </div>
+                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-3.5">
+                      <p className="text-xs font-bold text-text-main">100% RDs</p>
+                      <p className="text-[11px] text-text-muted mt-0.5">Full redemption</p>
+                    </div>
+                  </section>
+
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('profile')}
+                      className="w-full rounded-2xl bg-bg-secondary border border-accent-primary/30 hover:border-accent-primary p-3.5 flex items-center justify-between text-left transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <Sliders className="w-4 h-4 text-accent-primary" />
+                        <span className="text-xs font-bold text-text-main">
+                          Admin: Manage Catalog &amp; Settings in Firebase Control Center
+                        </span>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
+                    </button>
+                  )}
+                </>
               )}
             </motion.div>
           )}
@@ -929,11 +1262,10 @@ export default function App() {
           {activeTab === 'search' && (
             <motion.div
               key="search"
-              layout
-              initial={{ opacity: 0, x: 20 }}
+              initial={{ opacity: 0, x: 16 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={{ duration: 0.22 }}
             >
               <SearchView
                 products={products}
@@ -943,6 +1275,10 @@ export default function App() {
                 getCartQuantity={getCartQuantity}
                 onUpdateCartQuantity={updateCartQuantity}
                 onSetCartQuantity={setCartQuantity}
+                remoteHistory={searchHistory}
+                onSaveHistory={handleSaveSearchHistory}
+                initialCategory={searchInitialCategory}
+                onOpenStudioCategory={(cat) => openStudioForCategory(cat)}
               />
             </motion.div>
           )}
@@ -950,90 +1286,125 @@ export default function App() {
           {activeTab === 'shop' && (
             <motion.div
               key="shop"
-              layout
-              initial={{ opacity: 0, x: 20 }}
+              initial={{ opacity: 0, x: 16 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={{ duration: 0.22 }}
             >
-              <Shop 
-                onSelectProduct={(product) => openProductDetail(product, 'info')} 
-                wishlist={wishlist} 
-                onToggleWishlist={toggleWishlist} 
+              <Shop
+                onSelectProduct={(product) => openProductDetail(product, 'info')}
+                wishlist={wishlist}
+                onToggleWishlist={toggleWishlist}
                 products={products}
                 loading={loading}
-                onCategorySelect={() => {
-                  setActiveTab('search');
+                categories={appConfig.featuredCategories.length > 0 ? Array.from(new Set([...appConfig.featuredCategories, ...STUDIO_CATEGORIES])) : STUDIO_CATEGORIES}
+                onCategorySelect={(cat) => {
+                  const hasCatalogItems = products.some(
+                    (p) => p.category.toLowerCase() === cat.toLowerCase()
+                  );
+                  if (hasCatalogItems) {
+                    setSearchInitialCategory(cat);
+                    setActiveTab('search');
+                  } else {
+                    openStudioForCategory(cat);
+                  }
                 }}
               />
             </motion.div>
           )}
-          
+
           {activeTab === 'studio' && (
             <motion.div
               key="studio"
-              layout
-              initial={{ opacity: 0, x: 20 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.2 }}
               className="h-full"
             >
-              <DesignerStudio />
+              <DesignerStudio
+                initialCategory={studioInitialCategory}
+                userId={user?.id || null}
+                savedDesigns={savedDesigns}
+                categories={STUDIO_CATEGORIES}
+                onNotify={notify}
+              />
             </motion.div>
           )}
-
-
 
           {activeTab === 'cart' && (
             <motion.div
               key="cart"
-              layout
-              initial={{ opacity: 0, x: 20 }}
+              initial={{ opacity: 0, x: 16 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={{ duration: 0.22 }}
               className="p-6 space-y-8"
             >
-              <h1 className="text-3xl font-black uppercase tracking-tight text-text-main">Your Bag</h1>
+              <h1 className="text-2xl font-black tracking-tight text-text-main">Your Bag</h1>
               {cart.length === 0 ? (
-                <div className="py-24 text-center space-y-6">
-                  <div className="w-24 h-24 bg-bg-secondary rounded-full flex items-center justify-center mx-auto shadow-sm">
-                    <ShoppingBag className="w-10 h-10 text-text-muted/20" />
+                <div className="py-20 text-center space-y-5">
+                  <div className="w-20 h-20 bg-bg-secondary border border-border-main rounded-full flex items-center justify-center mx-auto">
+                    <ShoppingBag className="w-8 h-8 text-text-muted/40" />
                   </div>
-                  <p className="text-text-muted font-bold uppercase tracking-[0.2em] text-xs">Your bag is empty.</p>
-                  <button 
+                  <p className="text-text-muted font-bold text-xs uppercase tracking-widest">
+                    Your bag is empty
+                  </p>
+                  <button
+                    type="button"
                     onClick={() => setActiveTab('home')}
-                    className="btn-primary flex items-center justify-center gap-3 transition-all shadow-lg shadow-accent-primary/10 px-10 py-4 text-xs font-black uppercase tracking-widest mx-auto"
+                    className="btn-primary px-8 py-3.5 text-xs font-bold"
                   >
-                    Start Shopping
+                    Explore Studio
                   </button>
                 </div>
               ) : (
                 <div className="space-y-6">
                   {cart.map((item, idx) => (
-                    <div key={idx} className="flex gap-4 p-4 bg-bg-secondary rounded-2xl border border-border-main shadow-xs items-center">
+                    <div
+                      key={idx}
+                      className="flex gap-4 p-4 bg-bg-secondary rounded-2xl border border-border-main shadow-xs items-center"
+                    >
                       <div
-                        onClick={() => openProductDetail(item, item.customization.isModified ? 'customize' : 'info', idx)}
+                        onClick={() =>
+                          openProductDetail(
+                            item,
+                            item.customization.isModified ? 'customize' : 'info',
+                            idx
+                          )
+                        }
                         className="w-20 h-20 rounded-xl overflow-hidden flex-shrink-0 bg-bg-primary cursor-pointer"
                       >
-                        <img src={item.image} className="w-full h-full object-cover" alt={item.name} />
+                        <ProductVisual
+                          image={item.image}
+                          imageUrl={item.image_url}
+                          name={item.name}
+                          category={item.category}
+                          color={item.customization.color}
+                        />
                       </div>
                       <div className="flex-1 min-w-0">
                         <h4 className="font-bold text-sm truncate text-text-main">{item.name}</h4>
                         <div className="flex flex-wrap items-center gap-2 mt-1">
-                          <div className="w-3 h-3 rounded-full shadow-sm border border-border-main" style={{ backgroundColor: item.customization.color }} />
-                          <span className={`text-[10px] font-black uppercase tracking-wider ${
-                            item.customization.isModified ? 'text-accent-border' : 'text-text-muted'
-                          }`}>
-                            {item.customization.isModified ? 'Modified • Custom' : 'As Printed (Exact Match)'}
+                          <div
+                            className="w-3 h-3 rounded-full shadow-sm border border-border-main"
+                            style={{ backgroundColor: item.customization.color }}
+                          />
+                          <span
+                            className={`text-[11px] font-bold ${
+                              item.customization.isModified
+                                ? 'text-accent-border'
+                                : 'text-text-muted'
+                            }`}
+                          >
+                            {item.customization.isModified ? 'Modified' : 'As Printed'}
                           </span>
                           <button
                             type="button"
                             onClick={() => openProductDetail(item, 'customize', idx)}
-                            className="inline-flex items-center gap-1 text-[10px] font-bold text-accent-primary hover:underline"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-accent-primary hover:underline"
                           >
-                            <Pencil className="w-2.5 h-2.5" />
+                            <Pencil className="w-3 h-3" />
                             Modify
                           </button>
                         </div>
@@ -1042,7 +1413,9 @@ export default function App() {
                             Note: &ldquo;{item.customization.text}&rdquo;
                           </p>
                         )}
-                        <p className="text-text-main font-black mt-1.5 text-base">₹{item.price * item.quantity}</p>
+                        <p className="text-text-main font-black mt-1.5 text-base tabular-nums">
+                          ₹{item.price * item.quantity}
+                        </p>
                       </div>
                       <QuantityControl
                         quantity={item.quantity}
@@ -1053,50 +1426,58 @@ export default function App() {
                       />
                     </div>
                   ))}
+
                   {cart.some((item) => !item.customization.isModified) && (
                     <div className="flex items-start gap-2.5 rounded-2xl bg-accent-primary/10 border border-accent-primary/25 p-3.5 text-xs text-text-main">
                       <Info className="w-4 h-4 text-accent-border shrink-0 mt-0.5" />
                       <p className="leading-relaxed">
-                        Items marked <span className="font-bold">As Printed</span> will be prepared and delivered with the exact same design shown in the preview. Tap <span className="font-bold text-accent-border">Modify</span> anytime to personalize them.
+                        Items marked <span className="font-bold">As Printed</span> will be prepared exactly as shown. Tap{' '}
+                        <span className="font-bold text-accent-border">Modify</span> anytime to personalize.
                       </p>
                     </div>
                   )}
-                  <div className="pt-6 border-t border-accent-border/10 space-y-5">
-                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-4 flex items-center justify-between gap-3 shadow-xs">
+
+                  <div className="pt-6 border-t border-border-main space-y-5">
+                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-4 flex items-center justify-between gap-3">
                       <div className="flex items-center gap-3 min-w-0">
                         <div className="w-9 h-9 rounded-xl bg-accent-primary/12 border border-accent-primary/25 flex items-center justify-center shrink-0">
                           <MapPin className="w-4 h-4 text-accent-primary" />
                         </div>
                         <div className="min-w-0">
-                          <p className="text-[10px] font-black uppercase tracking-wider text-text-muted">
-                            {defaultAddress ? `Delivery Location • ${defaultAddress.label}` : 'Delivery Location'}
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-text-muted">
+                            {defaultAddress
+                              ? `Delivery Location · ${defaultAddress.label}`
+                              : 'Delivery Location'}
                           </p>
                           <p className="text-xs font-bold text-text-main truncate">
-                            {defaultAddress?.formattedAddress || userLocation || user?.location || 'No delivery address added yet'}
+                            {defaultAddress?.formattedAddress ||
+                              userLocation ||
+                              user?.location ||
+                              'No delivery address added yet'}
                           </p>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setShowLocationModal(true)}
-                        className="px-3 py-1.5 rounded-xl bg-bg-primary border border-border-main hover:border-accent-primary text-[11px] font-black uppercase tracking-wider text-accent-border shrink-0 transition-colors"
+                        className="px-3 py-1.5 rounded-xl bg-bg-primary border border-border-main hover:border-accent-primary text-xs font-bold text-accent-border shrink-0 transition-colors"
                       >
                         {defaultAddress || userLocation || user?.location ? 'Change' : 'Select'}
                       </button>
                     </div>
 
-                    {user && availableRds > 0 && (
-                      <div className="rounded-2xl bg-bg-secondary border border-accent-primary/30 p-4 flex items-center justify-between gap-3 shadow-xs">
+                    {user && appConfig.enableRds && availableRds > 0 && (
+                      <div className="rounded-2xl bg-bg-secondary border border-accent-primary/30 p-4 flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-9 h-9 rounded-xl bg-accent-primary/12 border border-accent-primary/25 flex items-center justify-center shrink-0">
                             <Coins className="w-4 h-4 text-accent-primary" />
                           </div>
                           <div className="min-w-0">
-                            <p className="text-xs font-black text-text-main truncate">
-                              Use {Math.min(availableRds, cartSubtotal)} RDs ({availableRds} available)
+                            <p className="text-xs font-black text-text-main truncate tabular-nums">
+                              Use {Math.min(availableRds, grossOrderTotal)} RDs ({availableRds} available)
                             </p>
                             <p className="text-[11px] text-text-muted">
-                              100% redeemable • Saves ₹{Math.min(availableRds, cartSubtotal)}
+                              100% redeemable · Saves ₹{Math.min(availableRds, grossOrderTotal)}
                             </p>
                           </div>
                         </div>
@@ -1118,27 +1499,39 @@ export default function App() {
                       </div>
                     )}
 
-                    <div className="space-y-2 px-2">
+                    <div className="space-y-2 px-2 tabular-nums">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="text-text-muted font-semibold">Subtotal</span>
+                        <span className="font-bold text-text-main">₹{cartSubtotal}</span>
+                      </div>
+                      {deliveryFeeApplied > 0 && (
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-text-muted font-semibold">Delivery Fee</span>
+                          <span className="font-bold text-text-main">₹{deliveryFeeApplied}</span>
+                        </div>
+                      )}
                       {rdsApplied > 0 && (
-                        <>
-                          <div className="flex justify-between items-center text-xs">
-                            <span className="text-text-muted font-semibold">Subtotal</span>
-                            <span className="font-bold text-text-main">₹{cartSubtotal}</span>
-                          </div>
-                          <div className="flex justify-between items-center text-xs">
-                            <span className="text-accent-border font-bold">RDs Applied ({rdsApplied} RDs)</span>
-                            <span className="font-black text-accent-border">-₹{rdsApplied}</span>
-                          </div>
-                        </>
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-accent-border font-bold">
+                            RDs Applied ({rdsApplied} RDs)
+                          </span>
+                          <span className="font-black text-accent-border">-₹{rdsApplied}</span>
+                        </div>
                       )}
                       <div className="flex justify-between items-center pt-1">
-                        <span className="text-text-muted uppercase tracking-widest font-bold text-xs">Total Amount</span>
-                        <span className="text-2xl font-black text-text-main">₹{finalPayableTotal}</span>
+                        <span className="text-text-muted uppercase tracking-wider font-bold text-xs">
+                          Total Amount
+                        </span>
+                        <span className="text-2xl font-black text-text-main">
+                          ₹{finalPayableTotal}
+                        </span>
                       </div>
                     </div>
+
                     <button
+                      type="button"
                       onClick={handleCheckout}
-                      className="w-full btn-primary py-5 text-xs font-black uppercase tracking-[0.2em] shadow-xl shadow-accent-primary/20 transition-all"
+                      className="w-full btn-primary py-4 text-xs font-bold uppercase tracking-wider"
                     >
                       Checkout Now
                     </button>
@@ -1151,20 +1544,18 @@ export default function App() {
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <Heart className="w-4 h-4 text-accent-primary fill-current" />
-                    <h2 className="text-lg font-black uppercase tracking-tight text-text-main">
-                      Wishlist
-                    </h2>
+                    <h2 className="text-base font-black tracking-tight text-text-main">Wishlist</h2>
                   </div>
-                  <span className="text-xs font-bold text-text-muted">
+                  <span className="text-xs font-bold text-text-muted tabular-nums">
                     {wishlist.length} {wishlist.length === 1 ? 'item' : 'items'}
                   </span>
                 </div>
 
                 {products.filter((p) => wishlist.includes(p.id)).length === 0 ? (
-                  <div className="rounded-2xl bg-bg-secondary/70 border border-border-main/30 p-6 text-center space-y-1.5">
-                    <p className="text-sm font-bold text-text-main">No liked items yet</p>
+                  <div className="rounded-2xl bg-bg-secondary/70 border border-border-main/40 p-6 text-center space-y-1">
+                    <p className="text-sm font-bold text-text-main">No saved items yet</p>
                     <p className="text-xs text-text-muted">
-                      Tap the heart icon on any product to save it here.
+                      Heart any catalog product to save it to Firebase here.
                     </p>
                   </div>
                 ) : (
@@ -1176,17 +1567,17 @@ export default function App() {
                         return (
                           <div
                             key={product.id}
-                            className="flex items-center gap-3.5 p-3.5 bg-bg-secondary rounded-2xl border border-border-main/40 shadow-xs"
+                            className="flex items-center gap-3.5 p-3.5 bg-bg-secondary rounded-2xl border border-border-main"
                           >
                             <div
                               onClick={() => openProductDetail(product, 'info')}
                               className="w-16 h-16 rounded-xl overflow-hidden bg-bg-primary shrink-0 cursor-pointer"
                             >
-                              <img
-                                src={product.image_url || product.image}
-                                alt={product.name}
-                                className="w-full h-full object-cover"
-                                referrerPolicy="no-referrer"
+                              <ProductVisual
+                                image={product.image}
+                                imageUrl={product.image_url}
+                                name={product.name}
+                                category={product.category}
                               />
                             </div>
 
@@ -1197,19 +1588,18 @@ export default function App() {
                               >
                                 {product.name}
                               </h4>
-                              <p className="text-[11px] text-text-muted font-medium">
-                                {product.category}
-                              </p>
-                              <p className="text-sm font-black text-text-main mt-0.5">
-                                ₹{product.price}
+                              <p className="text-xs text-text-muted">{product.category}</p>
+                              <p className="text-sm font-black text-text-main mt-0.5 tabular-nums">
+                                {product.price > 0 ? `₹${product.price}` : 'Custom Order'}
                               </p>
                             </div>
 
                             <div className="flex items-center gap-2 shrink-0">
                               <button
+                                type="button"
                                 onClick={(e) => toggleWishlist(product.id, e)}
                                 aria-label="Remove from wishlist"
-                                className="p-2 rounded-xl bg-bg-primary border border-border-main/40 text-accent-primary hover:bg-accent-primary/10 transition-colors"
+                                className="p-2 rounded-xl bg-bg-primary border border-border-main text-accent-primary hover:bg-accent-primary/10 transition-colors"
                               >
                                 <Heart className="w-4 h-4 fill-current" />
                               </button>
@@ -1223,13 +1613,14 @@ export default function App() {
                                 />
                               ) : (
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     updateCartQuantity(product, 1);
                                     notify(`${product.name} added to cart`);
                                   }}
-                                  className="h-9 px-3.5 rounded-xl copper-btn text-[11px] font-black uppercase tracking-wider active:scale-95"
+                                  className="h-9 px-3.5 rounded-xl copper-btn text-xs font-bold active:scale-95"
                                 >
-                                  Add to Cart
+                                  Add
                                 </button>
                               )}
                             </div>
@@ -1245,15 +1636,17 @@ export default function App() {
           {activeTab === 'profile' && (
             <motion.div
               key="profile"
-              layout
-              initial={{ opacity: 0, x: 20 }}
+              initial={{ opacity: 0, x: 16 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -20 }}
-              transition={{ duration: 0.3, ease: "easeOut" }}
+              exit={{ opacity: 0, x: -16 }}
+              transition={{ duration: 0.22 }}
               className="p-6"
             >
               <ProfileAccount
                 user={user}
+                isAdmin={isAdmin}
+                appConfig={appConfig}
+                products={products}
                 showOnboarding={showOnboarding}
                 ordersCount={ordersCount}
                 orders={orders}
@@ -1261,21 +1654,23 @@ export default function App() {
                 userLocation={userLocation}
                 defaultAddress={defaultAddress}
                 savedAddresses={savedAddresses}
+                savedPayments={savedPayments}
+                onSavePayments={setSavedPayments}
                 onSelectDefaultAddress={handleSelectDefaultAddress}
                 theme={theme}
-                onSetTheme={setTheme}
+                onSetTheme={handleSetTheme}
                 onBack={() => setActiveTab('home')}
                 onRefreshUser={refreshUser}
                 onOpenLocation={() => setShowLocationModal(true)}
                 onUpdateName={handleUpdateName}
                 onLogout={handleLogout}
+                onNotify={notify}
               />
             </motion.div>
           )}
         </AnimatePresence>
       </main>
 
-      {/* Navigation Bar */}
       {activeTab !== 'studio' && (
         <nav className="fixed bottom-0 inset-x-0 z-50 max-w-lg mx-auto">
           <div className="bg-bg-primary/95 backdrop-blur-2xl border-t border-border-main/40 px-4 py-2 flex justify-around items-center shadow-[0_-4px_20px_rgba(0,0,0,0.06)]">
@@ -1284,28 +1679,33 @@ export default function App() {
               return (
                 <button
                   key={id}
+                  type="button"
                   onClick={() => {
+                    if (id === 'studio') setStudioInitialCategory(null);
+                    if (id === 'search') setSearchInitialCategory(null);
                     setActiveTab(id as Tab);
                     setSelectedProduct(null);
                   }}
                   className="relative flex flex-col items-center flex-1 py-1 transition-all"
                 >
-                  <div className={`relative p-2.5 rounded-2xl transition-all duration-300 ${
-                    isActive ? 'copper-btn shadow-md shadow-accent-border/25' : 'text-text-muted/65 hover:text-text-main'
-                  }`}>
-                    {isActive && (
-                      <motion.div
-                        layoutId="active-glow"
-                        className="absolute inset-0 bg-accent-highlight rounded-2xl blur-md opacity-30"
-                        initial={false}
-                        transition={{ type: 'spring', bounce: 0.2, duration: 0.6 }}
-                      />
-                    )}
-                    <Icon className={`w-5 h-5 relative z-10 ${isActive ? 'stroke-[2.5]' : 'stroke-[1.8]'}`} />
+                  <div
+                    className={`relative p-2.5 rounded-2xl transition-all duration-300 ${
+                      isActive
+                        ? 'copper-btn shadow-md shadow-accent-border/25'
+                        : 'text-text-muted/65 hover:text-text-main'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-5 h-5 relative z-10 ${
+                        isActive ? 'stroke-[2.5]' : 'stroke-[1.8]'
+                      }`}
+                    />
                   </div>
-                  <span className={`text-[9px] font-black uppercase tracking-widest mt-1 transition-all duration-300 ${
-                    isActive ? 'text-accent-border opacity-100' : 'text-text-muted opacity-55'
-                  }`}>
+                  <span
+                    className={`text-[10px] font-bold uppercase tracking-wider mt-1 transition-all duration-300 ${
+                      isActive ? 'text-accent-border opacity-100' : 'text-text-muted opacity-60'
+                    }`}
+                  >
                     {label}
                   </span>
                 </button>
@@ -1315,7 +1715,6 @@ export default function App() {
         </nav>
       )}
 
-      {/* Overlays */}
       <AnimatePresence>
         {selectedProduct && (
           <ProductDetail
@@ -1340,6 +1739,7 @@ export default function App() {
             onToggleWishlist={toggleWishlist}
           />
         )}
+
         {modifyPrompt && (
           <motion.div
             initial={{ opacity: 0 }}
@@ -1366,15 +1766,16 @@ export default function App() {
               <div className="p-5 space-y-4">
                 <div className="flex items-center gap-3.5">
                   <div className="w-14 h-14 rounded-2xl overflow-hidden bg-bg-primary border border-border-main shrink-0">
-                    <img
-                      src={modifyPrompt.product.image_url || modifyPrompt.product.image}
-                      alt={modifyPrompt.product.name}
-                      className="w-full h-full object-cover"
+                    <ProductVisual
+                      image={modifyPrompt.product.image}
+                      imageUrl={modifyPrompt.product.image_url}
+                      name={modifyPrompt.product.name}
+                      category={modifyPrompt.product.category}
                     />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <span className="text-[10px] font-black uppercase tracking-[0.18em] text-accent-border">
-                      Added to Bag • Qty {modifyPrompt.quantity}
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-accent-border">
+                      Added to Bag · Qty {modifyPrompt.quantity}
                     </span>
                     <h3 className="text-base font-black text-text-main truncate">
                       Want to modify {modifyPrompt.product.name}?
@@ -1385,7 +1786,10 @@ export default function App() {
                 <div className="rounded-2xl bg-bg-primary border border-accent-primary/25 p-3.5 flex items-start gap-2.5">
                   <Info className="w-4 h-4 text-accent-border shrink-0 mt-0.5" />
                   <p className="text-xs text-text-main leading-relaxed">
-                    You can customize colors, artwork, or custom text now. <span className="font-bold">If you choose not to modify, you will receive the exact same item as printed &amp; shown.</span>
+                    You can customize colors, artwork, or custom text now.{' '}
+                    <span className="font-bold">
+                      If you choose not to modify, you will receive the item as shown.
+                    </span>
                   </p>
                 </div>
 
@@ -1407,7 +1811,7 @@ export default function App() {
                     className="h-11 rounded-xl border border-border-main bg-bg-primary hover:border-accent-primary/50 text-text-main text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
                   >
                     <Check className="w-3.5 h-3.5 text-accent-border" />
-                    No, Keep as Printed
+                    Keep as Printed
                   </button>
                   <button
                     type="button"
@@ -1423,10 +1827,10 @@ export default function App() {
                         matchIdx > -1 ? matchIdx : null
                       );
                     }}
-                    className="h-11 rounded-xl copper-btn text-xs font-black uppercase tracking-wider flex items-center justify-center gap-1.5"
+                    className="h-11 rounded-xl copper-btn text-xs font-bold flex items-center justify-center gap-1.5"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    Yes, Modify
+                    Modify
                   </button>
                 </div>
 
@@ -1441,15 +1845,16 @@ export default function App() {
                       setModifyPrompt(null);
                       setActiveTab('cart');
                     }}
-                    className="w-full pt-1 text-center text-[11px] font-bold text-accent-border hover:underline inline-flex items-center justify-center gap-1"
+                    className="w-full pt-1 text-center text-xs font-bold text-accent-border hover:underline inline-flex items-center justify-center gap-1"
                   >
-                    Keep as printed &amp; go to bag <ArrowRight className="w-3 h-3" />
+                    Go to bag <ArrowRight className="w-3 h-3" />
                   </button>
                 )}
               </div>
             </motion.div>
           </motion.div>
         )}
+
         {showLocationModal && (
           <div
             className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm p-3 sm:p-5 flex items-center justify-center"
@@ -1461,7 +1866,7 @@ export default function App() {
             >
               <div className="flex items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-lg font-black uppercase tracking-tight text-text-main">
+                  <h2 className="text-lg font-black tracking-tight text-text-main">
                     Select Delivery Location
                   </h2>
                   <p className="text-xs text-text-muted">
@@ -1486,12 +1891,13 @@ export default function App() {
             </div>
           </div>
         )}
+
         {toastMessage && (
           <motion.div
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: 20 }}
-            className="fixed bottom-28 left-1/2 -translate-x-1/2 z-[110] bg-text-main text-bg-primary px-6 py-3 rounded-full text-xs font-bold shadow-xl whitespace-nowrap"
+            className="fixed bottom-28 left-1/2 -translate-x-1/2 z-[110] bg-text-main text-bg-primary px-5 py-2.5 rounded-full text-xs font-bold shadow-xl whitespace-nowrap"
           >
             {toastMessage}
           </motion.div>
@@ -1501,7 +1907,7 @@ export default function App() {
       {checkingProfile && !user && !incompleteGoogleUser && !showSplash && (
         <div className="fixed inset-0 z-[90] bg-bg-primary/90 backdrop-blur-xl flex flex-col items-center justify-center gap-3 p-6">
           <Loader2 className="w-7 h-7 animate-spin text-accent-primary" />
-          <p className="text-xs font-black uppercase tracking-[0.2em] text-text-muted">
+          <p className="text-xs font-bold uppercase tracking-widest text-text-muted">
             Verifying your account...
           </p>
         </div>
@@ -1510,6 +1916,7 @@ export default function App() {
       {incompleteGoogleUser && !showSplash && (
         <CompleteProfileGate
           user={incompleteGoogleUser}
+          welcomeRds={appConfig.welcomeRds}
           onCompleted={handleProfileGateCompleted}
         />
       )}

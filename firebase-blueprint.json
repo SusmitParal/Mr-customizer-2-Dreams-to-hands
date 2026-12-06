@@ -17,11 +17,11 @@
         },
         "price": {
           "type": "number",
-          "description": "Selling price in INR"
+          "description": "Selling price in INR (0 for custom quote)"
         },
         "image": {
           "type": "string",
-          "description": "Primary product image URL",
+          "description": "Optional primary product image URL",
           "maxLength": 1000
         },
         "image_url": {
@@ -36,14 +36,23 @@
         },
         "colors": {
           "type": "array",
-          "description": "Available hex color variants"
+          "description": "Available hex color variants (max 20)"
         },
         "stock": {
           "type": "number",
           "description": "Available inventory count"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether product is active in the catalog"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update"
         }
       },
-      "required": ["name", "price", "image", "category", "stock"]
+      "required": ["name", "price", "category", "stock"]
     },
     "PhoneNumberLock": {
       "title": "PhoneNumberLock",
@@ -66,7 +75,7 @@
     },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private user account profile, preferences, wishlist, and active bag",
+      "description": "Private user account profile, preferences, wishlist, search history, and active bag",
       "type": "object",
       "properties": {
         "uid": {
@@ -111,6 +120,12 @@
           "type": "number",
           "description": "App currency balance in RDs (50 welcome RDs)"
         },
+        "lastRedeemedGiftCode": {
+          "type": "string",
+          "description": "Most recently redeemed gift card code",
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_-]*$"
+        },
         "profileCompleted": {
           "type": "boolean",
           "description": "Whether mandatory new-user profile completion is done"
@@ -127,6 +142,11 @@
         "addresses": {
           "type": "array",
           "description": "Saved customer delivery addresses (max 20)"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"],
+          "description": "User UI theme preference"
         },
         "currency": {
           "type": "string",
@@ -145,6 +165,10 @@
         "wishlist": {
           "type": "array",
           "description": "Saved wishlist product IDs (max 100)"
+        },
+        "searchHistory": {
+          "type": "array",
+          "description": "Saved recent search terms (max 15)"
         },
         "savedPayments": {
           "type": "array",
@@ -168,7 +192,7 @@
     },
     "Order": {
       "title": "Order",
-      "description": "Immutable customer order snapshot",
+      "description": "Customer order snapshot",
       "type": "object",
       "properties": {
         "userId": {
@@ -200,7 +224,7 @@
         },
         "status": {
           "type": "string",
-          "enum": ["pending", "processing", "shipped"],
+          "enum": ["pending", "processing", "shipped", "delivered", "cancelled"],
           "description": "Fulfillment status"
         },
         "createdAt": {
@@ -210,12 +234,202 @@
         }
       },
       "required": ["userId", "items", "total", "deliveryLocation", "status", "createdAt"]
+    },
+    "StudioDesign": {
+      "title": "StudioDesign",
+      "description": "Saved 3D customizer studio design preset",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner user UID",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "description": "3D studio product category",
+          "maxLength": 80
+        },
+        "keychainShape": {
+          "type": "string",
+          "description": "Optional keychain geometry ID",
+          "maxLength": 32
+        },
+        "baseColor": {
+          "type": "string",
+          "description": "Hex color of the 3D object",
+          "maxLength": 32
+        },
+        "customText": {
+          "type": "string",
+          "description": "Optional custom lettering",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["userId", "category", "baseColor", "createdAt", "updatedAt"]
+    },
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global application configuration controlled by Firebase",
+      "type": "object",
+      "properties": {
+        "storeName": {
+          "type": "string",
+          "description": "Display store name",
+          "maxLength": 80
+        },
+        "tagline": {
+          "type": "string",
+          "description": "Brand tagline",
+          "maxLength": 140
+        },
+        "heroTitle": {
+          "type": "string",
+          "description": "Home screen hero title",
+          "maxLength": 120
+        },
+        "heroSubtitle": {
+          "type": "string",
+          "description": "Home screen hero subtitle",
+          "maxLength": 240
+        },
+        "announcement": {
+          "type": "string",
+          "description": "Optional live store announcement",
+          "maxLength": 200
+        },
+        "enableStudio": {
+          "type": "boolean",
+          "description": "Enable 3D studio"
+        },
+        "enableRds": {
+          "type": "boolean",
+          "description": "Enable RDs wallet & redemption"
+        },
+        "enableOrders": {
+          "type": "boolean",
+          "description": "Enable checkout and order placement"
+        },
+        "enableGiftCards": {
+          "type": "boolean",
+          "description": "Enable gift card redemption"
+        },
+        "welcomeRds": {
+          "type": "number",
+          "description": "Welcome RDs amount"
+        },
+        "deliveryFee": {
+          "type": "number",
+          "description": "Flat delivery fee in INR"
+        },
+        "freeDeliveryAbove": {
+          "type": "number",
+          "description": "Subtotal threshold for free delivery"
+        },
+        "featuredCategories": {
+          "type": "array",
+          "description": "Ordered list of studio categories (max 50)"
+        },
+        "maintenanceMode": {
+          "type": "boolean",
+          "description": "Put store in maintenance pause mode"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": ["storeName", "tagline", "heroTitle", "heroSubtitle", "enableStudio", "enableRds", "enableOrders", "enableGiftCards", "welcomeRds", "deliveryFee", "freeDeliveryAbove", "maintenanceMode", "updatedAt"]
+    },
+    "GiftCard": {
+      "title": "GiftCard",
+      "description": "Redeemable RDs gift card code",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Uppercase gift card code",
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "rdsValue": {
+          "type": "number",
+          "description": "RDs credit value"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether gift card is available to redeem"
+        },
+        "redeemedBy": {
+          "type": "string",
+          "description": "UID of redeeming user or null",
+          "maxLength": 128
+        },
+        "redeemedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of redemption"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["code", "rdsValue", "active", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized store administrator entry",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Admin UID",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "Admin email",
+          "maxLength": 254
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        }
+      },
+      "required": ["uid", "createdAt"]
     }
   },
   "firestore": {
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Publicly readable catalog products"
+      "description": "Publicly readable catalog products, admin writable"
+    },
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Publicly readable global app configuration, admin writable"
+    },
+    "/giftCards/{code}": {
+      "schema": { "$ref": "#/entities/GiftCard" },
+      "description": "RDs gift cards redeemable atomically by verified users"
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Admin role directory"
     },
     "/phoneNumbers/{phoneNumber}": {
       "schema": { "$ref": "#/entities/PhoneNumberLock" },
@@ -223,11 +437,15 @@
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Owner-only user profile, preferences, wishlist, and active cart"
+      "description": "Owner-only user profile, preferences, wishlist, search history, and active cart"
     },
     "/users/{userId}/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
-      "description": "Owner-only immutable placed orders subcollection"
+      "description": "Owner-only placed orders subcollection, status updatable by admins"
+    },
+    "/users/{userId}/designs/{designId}": {
+      "schema": { "$ref": "#/entities/StudioDesign" },
+      "description": "Owner-only saved 3D studio designs"
     }
   }
 }

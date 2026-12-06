@@ -15,7 +15,7 @@ export default defineConfig(() => {
           enabled: true
         },
         workbox: {
-          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024 // 5MB
+          maximumFileSizeToCacheInBytes: 10 * 1024 * 1024 // 10MB
         },
         manifest: {
           name: 'Mr. Customizer',
@@ -41,6 +41,17 @@ export default defineConfig(() => {
         }
       })
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            three: ['three'],
+            firebase: ['firebase/app', 'firebase/auth', 'firebase/firestore'],
+            leaflet: ['leaflet'],
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

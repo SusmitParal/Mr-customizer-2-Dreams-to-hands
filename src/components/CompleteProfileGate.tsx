@@ -10,6 +10,7 @@ import {
 
 interface CompleteProfileGateProps {
   user: FirebaseUser;
+  welcomeRds?: number;
   onCompleted: (profile: CompletedProfileData) => void;
 }
 
@@ -18,6 +19,7 @@ const REFERRAL_CODE_REGEX = /^[A-Z0-9]+$/;
 
 export const CompleteProfileGate: React.FC<CompleteProfileGateProps> = ({
   user,
+  welcomeRds = 50,
   onCompleted,
 }) => {
   const [fullName, setFullName] = useState(user.displayName || '');
@@ -79,11 +81,15 @@ export const CompleteProfileGate: React.FC<CompleteProfileGateProps> = ({
     setSubmitError(null);
 
     try {
-      const completed = await completeUserProfileWithPhoneLock(user, {
-        fullName: trimmedName,
-        normalizedPhone,
-        referralCode: trimmedReferral,
-      });
+      const completed = await completeUserProfileWithPhoneLock(
+        user,
+        {
+          fullName: trimmedName,
+          normalizedPhone,
+          referralCode: trimmedReferral,
+        },
+        welcomeRds
+      );
       onCompleted(completed);
     } catch (err) {
       if (err instanceof Error && err.message === DUPLICATE_PHONE_ERROR) {
@@ -120,7 +126,7 @@ export const CompleteProfileGate: React.FC<CompleteProfileGateProps> = ({
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-accent-primary/10 border border-accent-primary/25">
               <Sparkles className="w-3 h-3 text-accent-primary" />
               <span className="text-[10px] font-black uppercase tracking-[0.18em] text-accent-border">
-                One-Time Setup • 50 Welcome RDs
+                One-Time Setup · {welcomeRds} Welcome RDs
               </span>
             </div>
             <h1

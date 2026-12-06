@@ -38,6 +38,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && (
+        (
+          request.auth.token.email_verified == true &&
+          request.auth.token.email in ['nabamitaparal1234@gmail.com', 'mrcustomizerapp@gmail.com']
+        ) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidPhoneNumberDoc(data) {
       return data.keys().hasAll(['uid', 'createdAt'])
         && data.keys().hasOnly(['uid', 'createdAt'])
@@ -70,13 +80,91 @@ service cloud.firestore {
         && addr.formattedAddress is string && addr.formattedAddress.size() >= 1 && addr.formattedAddress.size() <= 300;
     }
 
+    function isValidProduct(data) {
+      return data.keys().hasAll(['name', 'price', 'category', 'stock'])
+        && data.keys().hasOnly([
+          'name', 'description', 'price', 'image', 'image_url',
+          'category', 'colors', 'stock', 'active', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
+        && data.price is number && data.price >= 0 && data.price <= 1000000
+        && (!('image' in data) || (data.image is string && data.image.size() <= 1000))
+        && (!('image_url' in data) || (data.image_url is string && data.image_url.size() <= 1000))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('colors' in data) || (
+          data.colors is list
+          && data.colors.size() <= 20
+          && (data.colors.size() == 0 || data.colors[0] is string)
+        ))
+        && data.stock is number && data.stock >= 0 && data.stock <= 100000
+        && (!('active' in data) || data.active is bool)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidAppConfig(data) {
+      return data.keys().hasAll([
+          'storeName', 'tagline', 'heroTitle', 'heroSubtitle',
+          'enableStudio', 'enableRds', 'enableOrders', 'enableGiftCards',
+          'welcomeRds', 'deliveryFee', 'freeDeliveryAbove', 'maintenanceMode', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'storeName', 'tagline', 'heroTitle', 'heroSubtitle', 'announcement',
+          'enableStudio', 'enableRds', 'enableOrders', 'enableGiftCards',
+          'welcomeRds', 'deliveryFee', 'freeDeliveryAbove', 'featuredCategories',
+          'maintenanceMode', 'updatedAt'
+        ])
+        && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
+        && data.tagline is string && data.tagline.size() <= 140
+        && data.heroTitle is string && data.heroTitle.size() >= 1 && data.heroTitle.size() <= 120
+        && data.heroSubtitle is string && data.heroSubtitle.size() <= 240
+        && (!('announcement' in data) || (data.announcement is string && data.announcement.size() <= 200))
+        && data.enableStudio is bool
+        && data.enableRds is bool
+        && data.enableOrders is bool
+        && data.enableGiftCards is bool
+        && data.welcomeRds is number && data.welcomeRds >= 0 && data.welcomeRds <= 10000
+        && data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 10000
+        && data.freeDeliveryAbove is number && data.freeDeliveryAbove >= 0 && data.freeDeliveryAbove <= 100000
+        && (!('featuredCategories' in data) || (
+          data.featuredCategories is list
+          && data.featuredCategories.size() <= 50
+          && (data.featuredCategories.size() == 0 || data.featuredCategories[0] is string)
+        ))
+        && data.maintenanceMode is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidGiftCard(data) {
+      return data.keys().hasAll(['code', 'rdsValue', 'active', 'createdAt'])
+        && data.keys().hasOnly(['code', 'rdsValue', 'active', 'redeemedBy', 'redeemedAt', 'createdAt'])
+        && data.code is string && data.code.size() >= 3 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.rdsValue is number && data.rdsValue >= 1 && data.rdsValue <= 50000
+        && data.active is bool
+        && (!('redeemedBy' in data) || data.redeemedBy == null || (data.redeemedBy is string && data.redeemedBy.size() <= 128))
+        && (!('redeemedAt' in data) || data.redeemedAt == null || data.redeemedAt is timestamp)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudioDesign(data, userId) {
+      return data.keys().hasAll(['userId', 'category', 'baseColor', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'category', 'keychainShape', 'baseColor', 'customText', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId.size() <= 128 && data.userId == userId
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
+        && (!('keychainShape' in data) || (data.keychainShape is string && data.keychainShape.size() <= 32))
+        && data.baseColor is string && data.baseColor.size() >= 1 && data.baseColor.size() <= 32
+        && (!('customText' in data) || (data.customText is string && data.customText.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidUserProfile(data) {
       return ('createdAt' in data || 'updatedAt' in data)
         && data.keys().hasOnly([
           'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
-          'referralCode', 'coins', 'profileCompleted', 'location',
-          'defaultAddress', 'addresses',
-          'currency', 'language', 'onboarded', 'wishlist',
+          'referralCode', 'coins', 'lastRedeemedGiftCode', 'profileCompleted', 'location',
+          'defaultAddress', 'addresses', 'theme',
+          'currency', 'language', 'onboarded', 'wishlist', 'searchHistory',
           'savedPayments', 'cart', 'createdAt', 'updatedAt'
         ])
         && (!('uid' in data) || (data.uid is string && data.uid.size() <= 128 && data.uid == request.auth.uid))
@@ -91,8 +179,14 @@ service cloud.firestore {
           && data.referralCode.matches('^[A-Z0-9]*$')
         ))
         && (!('coins' in data) || (data.coins is number && data.coins >= 0 && data.coins <= 1000000))
+        && (!('lastRedeemedGiftCode' in data) || (
+          data.lastRedeemedGiftCode is string
+          && data.lastRedeemedGiftCode.size() <= 32
+          && data.lastRedeemedGiftCode.matches('^[A-Z0-9_\\-]*$')
+        ))
         && (!('profileCompleted' in data) || data.profileCompleted is bool)
         && (!('location' in data) || (data.location is string && data.location.size() <= 300))
+        && (!('theme' in data) || data.theme in ['light', 'dark'])
         && (!('currency' in data) || (data.currency is string && data.currency.size() <= 20))
         && (!('language' in data) || (data.language is string && data.language.size() <= 40))
         && (!('onboarded' in data) || data.onboarded is bool)
@@ -102,6 +196,11 @@ service cloud.firestore {
           data.wishlist is list
           && data.wishlist.size() <= 100
           && (data.wishlist.size() == 0 || data.wishlist[0] is string)
+        ))
+        && (!('searchHistory' in data) || (
+          data.searchHistory is list
+          && data.searchHistory.size() <= 15
+          && (data.searchHistory.size() == 0 || data.searchHistory[0] is string)
         ))
         && (!('savedPayments' in data) || (
           data.savedPayments is list
@@ -121,6 +220,13 @@ service cloud.firestore {
         ));
     }
 
+    function isAllowedWelcomeRds(amount) {
+      return amount == 50 || (
+        exists(/databases/$(database)/documents/appConfig/global) &&
+        amount == get(/databases/$(database)/documents/appConfig/global).data.welcomeRds
+      );
+    }
+
     function isProfileCompletionCreate(data) {
       return data.keys().hasAll([
           'uid', 'name', 'email', 'photoURL', 'phone',
@@ -132,9 +238,20 @@ service cloud.firestore {
         ])
         && data.createdAt == request.time
         && data.profileCompleted == true
-        && data.coins == 50
+        && isAllowedWelcomeRds(data.coins)
         && isValidPhoneId(data.phone)
         && existsAfter(/databases/$(database)/documents/phoneNumbers/$(data.phone));
+    }
+
+    function isValidGiftCardCreditUpdate(data, prevData) {
+      return 'lastRedeemedGiftCode' in data
+        && data.lastRedeemedGiftCode is string
+        && data.lastRedeemedGiftCode.size() >= 3
+        && exists(/databases/$(database)/documents/giftCards/$(data.lastRedeemedGiftCode))
+        && get(/databases/$(database)/documents/giftCards/$(data.lastRedeemedGiftCode)).data.active == true
+        && getAfter(/databases/$(database)/documents/giftCards/$(data.lastRedeemedGiftCode)).data.active == false
+        && getAfter(/databases/$(database)/documents/giftCards/$(data.lastRedeemedGiftCode)).data.redeemedBy == request.auth.uid
+        && data.coins == (('coins' in prevData ? prevData.coins : 0) + get(/databases/$(database)/documents/giftCards/$(data.lastRedeemedGiftCode)).data.rdsValue);
     }
 
     function isValidOrder(data, userId) {
@@ -163,11 +280,52 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
-    // Publicly readable catalog products
+    // Publicly readable catalog products, admin writable
     match /products/{productId} {
       allow get: if isValidId(productId);
       allow list: if true;
-      allow write: if false;
+      allow create, update: if isAdmin() && isValidId(productId) && isValidProduct(incoming());
+      allow delete: if isAdmin() && isValidId(productId);
+    }
+
+    // Publicly readable global app configuration, admin writable
+    match /appConfig/{configId} {
+      allow get: if isValidId(configId);
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidId(configId) && isValidAppConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Admin directory
+    match /admins/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Redeemable RDs gift cards
+    match /giftCards/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code) && isValidGiftCard(incoming())
+        && incoming().createdAt == request.time
+        && incoming().active == true;
+      allow update: if isValidId(code) && isValidGiftCard(incoming()) && (
+        isAdmin() || (
+          isVerifiedUser()
+          && existing().active == true
+          && (!('redeemedBy' in existing()) || existing().redeemedBy == null)
+          && incoming().active == false
+          && incoming().redeemedBy == request.auth.uid
+          && incoming().redeemedAt == request.time
+          && incoming().code == existing().code
+          && incoming().rdsValue == existing().rdsValue
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'redeemedBy', 'redeemedAt'])
+          && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.lastRedeemedGiftCode == code
+        )
+      );
+      allow delete: if isAdmin() && isValidId(code);
     }
 
     // Unique 1-phone-number-per-account lock index
@@ -182,8 +340,8 @@ service cloud.firestore {
 
     // Owner-only user profile, preferences, wishlist, and active cart
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
       allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
         && isValidUserProfile(incoming())
         && (
@@ -192,52 +350,86 @@ service cloud.firestore {
             request.auth.token.phone_number != null
             && incoming().keys().hasAll(['updatedAt'])
             && incoming().updatedAt == request.time
-            && !('coins' in incoming())
+            && (!('coins' in incoming()) || isAllowedWelcomeRds(incoming().coins))
             && !('profileCompleted' in incoming())
           )
         );
-      allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId)
-        && isValidUserProfile(incoming())
-        && (
-          (
-            (!('profileCompleted' in existing()) || existing().profileCompleted != true)
-            && isProfileCompletionCreate(incoming())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
-              'referralCode', 'coins', 'profileCompleted', 'location',
-              'defaultAddress', 'addresses',
-              'currency', 'language', 'onboarded', 'wishlist',
-              'savedPayments', 'cart', 'createdAt', 'updatedAt'
-            ])
-          ) || (
-            'updatedAt' in incoming()
-            && incoming().updatedAt == request.time
-            && (!('uid' in existing()) || incoming().uid == existing().uid)
-            && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
-            && (!('phone' in existing()) || incoming().phone == existing().phone)
-            && (
-              (!('coins' in existing()) && !('coins' in incoming())) ||
-              ('coins' in existing() && incoming().coins is number && incoming().coins >= 0 && incoming().coins <= existing().coins)
+      allow update: if isValidId(userId) && isValidUserProfile(incoming()) && (
+        (
+          isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'coins', 'fullName', 'name', 'location', 'theme', 'updatedAt'
+          ])
+        ) || (
+          isOwner(userId) && isVerifiedUser() && (
+            (
+              (!('profileCompleted' in existing()) || existing().profileCompleted != true)
+              && isProfileCompletionCreate(incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
+                'referralCode', 'coins', 'profileCompleted', 'location',
+                'defaultAddress', 'addresses', 'theme',
+                'currency', 'language', 'onboarded', 'wishlist', 'searchHistory',
+                'savedPayments', 'cart', 'createdAt', 'updatedAt'
+              ])
+            ) || (
+              'updatedAt' in incoming()
+              && incoming().updatedAt == request.time
+              && (!('uid' in existing()) || incoming().uid == existing().uid)
+              && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+              && (!('phone' in existing()) || incoming().phone == existing().phone)
+              && (
+                (!('coins' in existing()) && !('coins' in incoming())) ||
+                ('coins' in existing() && incoming().coins is number && incoming().coins >= 0 && incoming().coins <= existing().coins) ||
+                isValidGiftCardCreditUpdate(incoming(), existing())
+              )
+              && (!('profileCompleted' in existing()) || incoming().profileCompleted == existing().profileCompleted)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'fullName', 'name', 'email', 'phone', 'location',
+                'defaultAddress', 'addresses', 'theme',
+                'currency', 'language', 'onboarded',
+                'wishlist', 'searchHistory', 'savedPayments', 'cart',
+                'coins', 'lastRedeemedGiftCode', 'updatedAt'
+              ])
             )
-            && (!('profileCompleted' in existing()) || incoming().profileCompleted == existing().profileCompleted)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'fullName', 'name', 'email', 'phone', 'location',
-              'defaultAddress', 'addresses',
-              'currency', 'language', 'onboarded',
-              'wishlist', 'savedPayments', 'cart', 'coins', 'updatedAt'
-            ])
           )
-        );
+        )
+      );
       allow delete: if false;
 
-      // Owner-only immutable orders subcollection
+      // Owner-only orders subcollection, status updatable by admins
       match /orders/{orderId} {
-        allow get: if isOwner(userId) && isValidId(userId) && isValidId(orderId);
-        allow list: if isOwner(userId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(orderId);
+        allow list: if isOwner(userId) || isAdmin();
         allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(orderId)
           && isValidOrder(incoming(), userId);
-        allow update, delete: if false;
+        allow update: if isAdmin() && isValidId(userId) && isValidId(orderId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled']
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        allow delete: if false;
       }
+
+      // Owner-only saved 3D studio designs
+      match /designs/{designId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(designId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(designId)
+          && isValidStudioDesign(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isOwner(userId) && isVerifiedUser() && isValidId(userId) && isValidId(designId)
+          && isValidStudioDesign(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time;
+        allow delete: if (isOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(designId);
+      }
+    }
+
+    // Collection-group read access for admins to inspect all customer orders
+    match /{path=**}/orders/{orderId} {
+      allow read: if isAdmin();
     }
   }
 }
