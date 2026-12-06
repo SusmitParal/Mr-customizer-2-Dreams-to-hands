@@ -47,11 +47,35 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidAddressObject(addr) {
+      return addr is map
+        && addr.keys().hasAll([
+          'houseNo', 'landmark', 'area', 'city', 'state',
+          'pincode', 'label', 'lat', 'lng', 'formattedAddress'
+        ])
+        && addr.keys().hasOnly([
+          'id', 'houseNo', 'landmark', 'area', 'city', 'state',
+          'pincode', 'label', 'lat', 'lng', 'formattedAddress'
+        ])
+        && (!('id' in addr) || (addr.id is string && addr.id.size() <= 64))
+        && addr.houseNo is string && addr.houseNo.size() >= 1 && addr.houseNo.size() <= 120
+        && addr.landmark is string && addr.landmark.size() >= 1 && addr.landmark.size() <= 160
+        && addr.area is string && addr.area.size() <= 160
+        && addr.city is string && addr.city.size() <= 100
+        && addr.state is string && addr.state.size() <= 100
+        && addr.pincode is string && addr.pincode.size() == 6 && addr.pincode.matches('^[0-9]{6}$')
+        && addr.label in ['Home', 'Work', 'Other']
+        && addr.lat is number && addr.lat >= -90 && addr.lat <= 90
+        && addr.lng is number && addr.lng >= -180 && addr.lng <= 180
+        && addr.formattedAddress is string && addr.formattedAddress.size() >= 1 && addr.formattedAddress.size() <= 300;
+    }
+
     function isValidUserProfile(data) {
       return ('createdAt' in data || 'updatedAt' in data)
         && data.keys().hasOnly([
           'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
           'referralCode', 'coins', 'profileCompleted', 'location',
+          'defaultAddress', 'addresses',
           'currency', 'language', 'onboarded', 'wishlist',
           'savedPayments', 'cart', 'createdAt', 'updatedAt'
         ])
@@ -83,6 +107,12 @@ service cloud.firestore {
           data.savedPayments is list
           && data.savedPayments.size() <= 20
           && (data.savedPayments.size() == 0 || data.savedPayments[0] is string)
+        ))
+        && (!('defaultAddress' in data) || data.defaultAddress == null || isValidAddressObject(data.defaultAddress))
+        && (!('addresses' in data) || (
+          data.addresses is list
+          && data.addresses.size() <= 20
+          && (data.addresses.size() == 0 || isValidAddressObject(data.addresses[0]))
         ))
         && (!('cart' in data) || (
           data.cart is list
@@ -175,6 +205,7 @@ service cloud.firestore {
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'uid', 'name', 'fullName', 'email', 'photoURL', 'phone',
               'referralCode', 'coins', 'profileCompleted', 'location',
+              'defaultAddress', 'addresses',
               'currency', 'language', 'onboarded', 'wishlist',
               'savedPayments', 'cart', 'createdAt', 'updatedAt'
             ])
@@ -191,6 +222,7 @@ service cloud.firestore {
             && (!('profileCompleted' in existing()) || incoming().profileCompleted == existing().profileCompleted)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'fullName', 'name', 'email', 'phone', 'location',
+              'defaultAddress', 'addresses',
               'currency', 'language', 'onboarded',
               'wishlist', 'savedPayments', 'cart', 'coins', 'updatedAt'
             ])

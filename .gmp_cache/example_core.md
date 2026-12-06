@@ -295,63 +295,101 @@ promise-based SDK wrapper loaded via `useMapsLibrary('routes')`.
 **Complete Hook Implementation: `useRouteCalculator` (Routes API)**
 
 ```tsx
-import {useState, useEffect, useCallback} from 'react';
-import {useMap} from './use-map';
-import {useMapsLibrary} from './use-maps-library';
+import {useState, useCallback, useRef} from 'react';
+import {useMapsLibrary} from '@vis.gl/react-google-maps';
 
 interface LatLngLiteral {
-    lat: number;
-    lng: number;
+  lat: number;
+  lng: number;
 }
 
 /**
- * Custom hook to interface with the modern Google Maps Routes Service.
- * This utilizes the client-side JS SDK wrapper (routesLib.Route.computeRoutes)
- * which safely handles requests without triggering CORS preflight issues.
+ * Custom hook for the modern Google Maps Routes Service.
+ * Calls static routesLib.Route.computeRoutes with request-key deduplication
+ * and request-id sequencing so stale responses are ignored and failed
+ * requests stay latched until inputs change or retry() is called.
  */
-function useRouteCalculator() {
-  const map = useMap();
+export function useRouteCalculator() {
   const routesLib = useMapsLibrary('routes');
   const [result, setResult] = useState<google.maps.routes.Route[] | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastFetchedKeyRef = useRef<string | null>(null);
+  const requestIdRef = useRef(0);
+  const lastArgsRef = useRef<
+    [LatLngLiteral, LatLngLiteral, google.maps.TravelModeString] | null
+  >(null);
 
-  const computeRoute = useCallback(async (origin: LatLngLiteral, destination: LatLngLiteral) => {
-    if (!routesLib || !map) {
-      setError("Routes library or map not loaded.");
-      return;
-    }
+  const computeRoute = useCallback(
+    async (
+      origin: LatLngLiteral,
+      destination: LatLngLiteral,
+      travelMode: google.maps.TravelModeString = 'DRIVING'
+    ) => {
+      lastArgsRef.current = [
+        {lat: origin.lat, lng: origin.lng},
+        {lat: destination.lat, lng: destination.lng},
+        travelMode,
+      ];
+      if (!routesLib) return;
 
-    setIsLoading(true);
-    setError(null);
-    setResult(null);
+      const originKey = `${origin.lat},${origin.lng}`;
+      const destKey = `${destination.lat},${destination.lng}`;
+      const requestKey = `${originKey}->${destKey}:${travelMode}`;
+      if (lastFetchedKeyRef.current === requestKey) return;
+      lastFetchedKeyRef.current = requestKey;
+      const requestId = ++requestIdRef.current;
 
-    const request: google.maps.routes.RouteRequest = {
-      origin: {lat: origin.lat, lng: origin.lng},
-      destination: {lat: destination.lat, lng: destination.lng},
-      travelMode: 'DRIVING' as google.maps.routes.TravelMode,
-      provideRouteAlternatives: false,
-      // routeModifiers for REST use: avoidTolls: true, avoidHighways: true, vehicleInfo: { emissionType: 'GASOLINE' }
-    };
+      setIsLoading(true);
+      setError(null);
+      setResult(null);
 
-    try {
-        // Instantiate and use the modern, Promise-based Routes Service
-        const routeService = new routesLib.Route(map);
-        const response = await routeService.computeRoutes(request);
+      const request: google.maps.routes.ComputeRoutesRequest = {
+        origin: {lat: origin.lat, lng: origin.lng},
+        destination: {lat: destination.lat, lng: destination.lng},
+        travelMode,
+        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport'],
+      };
 
-        if (response.routes.length > 0) {
-            setResult(response.routes);
+      try {
+        // Call the static, Promise-based Route.computeRoutes method
+        const response = await routesLib.Route.computeRoutes(request);
+        // Discard responses superseded by a newer computeRoute call
+        if (requestId !== requestIdRef.current) return;
+
+        if (response.routes && response.routes.length > 0) {
+          setResult(response.routes);
         } else {
-            setError("No route found.");
+          setError('No route found.');
         }
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to compute route.");
-    } finally {
-      setIsLoading(false);
-    }
-  }, [routesLib, map]);
+      } catch (e: unknown) {
+        if (requestId !== requestIdRef.current) return;
+        // Keep lastFetchedKeyRef latched so identical inputs never auto-retry
+        setError(e instanceof Error ? e.message : 'Failed to compute route.');
+      } finally {
+        if (requestId === requestIdRef.current) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [routesLib]
+  );
 
-  return {computeRoute, result, isLoading, error};
+  const retry = useCallback(() => {
+    const lastArgs = lastArgsRef.current;
+    if (!lastArgs) return;
+    lastFetchedKeyRef.current = null;
+    void computeRoute(...lastArgs);
+  }, [computeRoute]);
+
+  return {
+    computeRoute,
+    retry,
+    result,
+    isLoading,
+    isReady: Boolean(routesLib),
+    error,
+  };
 }
 ```
 

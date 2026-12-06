@@ -117,8 +117,16 @@
         },
         "location": {
           "type": "string",
-          "description": "Saved delivery location or coordinates",
+          "description": "Saved delivery location or formatted address summary",
           "maxLength": 300
+        },
+        "defaultAddress": {
+          "type": "object",
+          "description": "Active default delivery address object with coordinates and locality metadata"
+        },
+        "addresses": {
+          "type": "array",
+          "description": "Saved customer delivery addresses (max 20)"
         },
         "currency": {
           "type": "string",

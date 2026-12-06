@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from '../firebase';
-import { CartItem, Order, Product } from '../types';
+import { CartItem, Order, Product, SavedAddress } from '../types';
 
 export enum OperationType {
   CREATE = 'create',
@@ -91,6 +91,8 @@ export interface FirestoreUserDoc {
   coins?: number;
   profileCompleted?: boolean;
   location?: string;
+  defaultAddress?: SavedAddress | null;
+  addresses?: SavedAddress[];
   currency?: string;
   language?: string;
   onboarded?: boolean;
@@ -98,6 +100,37 @@ export interface FirestoreUserDoc {
   savedPayments?: string[];
   cart?: CartItem[];
 }
+
+export const sanitizeAddressForFirestore = (addr: SavedAddress): SavedAddress => {
+  const safeLabel = addr.label === 'Work' || addr.label === 'Other' ? addr.label : 'Home';
+  const rawLat = Number(addr.lat);
+  const rawLng = Number(addr.lng);
+  const safeLat = Number.isFinite(rawLat) ? Math.max(-90, Math.min(90, rawLat)) : 20.5937;
+  const safeLng = Number.isFinite(rawLng) ? Math.max(-180, Math.min(180, rawLng)) : 78.9629;
+  const cleanPin = String(addr.pincode || '').replace(/\D/g, '').slice(0, 6).padEnd(6, '0');
+  const houseNo = String(addr.houseNo || '').trim().slice(0, 120) || 'N/A';
+  const landmark = String(addr.landmark || '').trim().slice(0, 160) || 'N/A';
+  const area = String(addr.area || '').trim().slice(0, 160);
+  const city = String(addr.city || '').trim().slice(0, 100);
+  const state = String(addr.state || '').trim().slice(0, 100);
+  const formattedAddress =
+    String(addr.formattedAddress || '').trim().slice(0, 300) ||
+    [houseNo, landmark, area, city, state, cleanPin].filter(Boolean).join(', ').slice(0, 300);
+
+  return {
+    ...(addr.id ? { id: String(addr.id).slice(0, 64) } : {}),
+    houseNo,
+    landmark,
+    area,
+    city,
+    state,
+    pincode: cleanPin,
+    label: safeLabel,
+    lat: safeLat,
+    lng: safeLng,
+    formattedAddress,
+  };
+};
 
 const sanitizeCartForFirestore = (cart: CartItem[]) =>
   cart.slice(0, 50).map((item) => ({
@@ -145,6 +178,14 @@ export async function saveUserDocument(
     if (typeof data.email === 'string') payload.email = data.email.slice(0, 254);
     if (typeof data.phone === 'string') payload.phone = data.phone.slice(0, 32);
     if (typeof data.location === 'string') payload.location = data.location.slice(0, 300);
+    if (data.defaultAddress) {
+      payload.defaultAddress = sanitizeAddressForFirestore(data.defaultAddress);
+    } else if (data.defaultAddress === null) {
+      payload.defaultAddress = null;
+    }
+    if (Array.isArray(data.addresses)) {
+      payload.addresses = data.addresses.slice(0, 20).map(sanitizeAddressForFirestore);
+    }
     if (typeof data.currency === 'string') payload.currency = data.currency.slice(0, 20);
     if (typeof data.language === 'string') payload.language = data.language.slice(0, 40);
     if (typeof data.onboarded === 'boolean') payload.onboarded = data.onboarded;

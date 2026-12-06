@@ -32,3 +32,19 @@ export interface Order {
   status: 'pending' | 'processing' | 'shipped';
   createdAt: string;
 }
+
+export type AddressLabel = 'Home' | 'Work' | 'Other';
+
+export interface SavedAddress {
+  id?: string;
+  houseNo: string;
+  landmark: string;
+  area: string;
+  city: string;
+  state: string;
+  pincode: string;
+  label: AddressLabel;
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+}

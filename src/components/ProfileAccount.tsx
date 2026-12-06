@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -30,7 +30,7 @@ import {
 import { motion } from 'framer-motion';
 import { Auth } from './Auth';
 import { Onboarding } from './Onboarding';
-import { Order } from '../types';
+import { Order, SavedAddress } from '../types';
 import { auth } from '../firebase';
 import { saveUserDocument } from '../lib/firestore';
 
@@ -39,6 +39,7 @@ export interface ProfileUser {
   email?: string | null;
   phone?: string | null;
   fullName?: string;
+  photoURL?: string | null;
   coins?: number;
   location?: string;
   gender?: string;
@@ -52,6 +53,9 @@ interface ProfileAccountProps {
   orders?: Order[];
   wishlistCount: number;
   userLocation: string;
+  defaultAddress?: SavedAddress | null;
+  savedAddresses?: SavedAddress[];
+  onSelectDefaultAddress?: (address: SavedAddress) => void;
   theme: 'light' | 'dark';
   onSetTheme: (theme: 'light' | 'dark') => void;
   onBack: () => void;
@@ -95,6 +99,9 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   orders = [],
   wishlistCount,
   userLocation,
+  defaultAddress = null,
+  savedAddresses = [],
+  onSelectDefaultAddress,
   theme,
   onSetTheme,
   onBack,
@@ -120,6 +127,11 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   const [newPaymentLabel, setNewPaymentLabel] = useState('');
   const [giftCode, setGiftCode] = useState('');
   const [giftStatus, setGiftStatus] = useState<string | null>(null);
+  const [avatarError, setAvatarError] = useState(false);
+
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.photoURL]);
 
   if (showOnboarding) {
     return <Onboarding onComplete={onRefreshUser} />;
@@ -352,13 +364,52 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   onClick={onOpenLocation}
                   className="text-xs font-bold text-accent-primary hover:underline"
                 >
-                  {displayLocation ? 'Change' : 'Add Address'}
+                  {savedAddresses.length > 0 || displayLocation ? '+ Add / Change' : 'Add Address'}
                 </button>
               </div>
-              <div className="flex items-center gap-2.5 text-sm text-text-main font-medium">
-                <MapPin className="w-4 h-4 text-accent-primary shrink-0" />
-                <span>{displayLocation || 'No delivery address saved yet.'}</span>
-              </div>
+              {savedAddresses.length > 0 ? (
+                <div className="space-y-2.5">
+                  {savedAddresses.map((addr, idx) => {
+                    const isDefault =
+                      (defaultAddress?.id && addr.id && defaultAddress.id === addr.id) ||
+                      defaultAddress?.formattedAddress === addr.formattedAddress;
+                    return (
+                      <button
+                        key={addr.id || `${addr.label}-${idx}`}
+                        type="button"
+                        onClick={() => onSelectDefaultAddress?.(addr)}
+                        className={`w-full text-left p-3 rounded-xl border transition-colors flex items-start gap-2.5 ${
+                          isDefault
+                            ? 'bg-accent-primary/10 border-accent-primary/40'
+                            : 'bg-bg-primary border-border-main/50 hover:border-accent-primary/40'
+                        }`}
+                      >
+                        <MapPin className="w-4 h-4 text-accent-primary shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-black uppercase tracking-wider text-accent-border">
+                              {addr.label}
+                            </span>
+                            {isDefault && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-accent-primary/15 text-[9px] font-black uppercase tracking-wider text-accent-primary">
+                                Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-medium text-text-main mt-0.5 leading-snug">
+                            {addr.formattedAddress}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="flex items-center gap-2.5 text-sm text-text-main font-medium">
+                  <MapPin className="w-4 h-4 text-accent-primary shrink-0" />
+                  <span>{displayLocation || 'No delivery address saved yet.'}</span>
+                </div>
+              )}
             </div>
 
             <div className="rounded-2xl bg-bg-secondary border border-border-main/40 p-5 space-y-4 shadow-xs">
@@ -602,9 +653,21 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
 
               <div className="relative z-10 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#2C2420] to-[#5E321F] border border-[#CE8966]/35 text-[#FAF4EA] flex items-center justify-center shrink-0 shadow-sm">
-                    <UserIcon className="w-5 h-5" />
-                  </div>
+                  {user.photoURL && !avatarError ? (
+                    <div className="w-11 h-11 rounded-full overflow-hidden border-2 border-[#CE8966]/55 shrink-0 shadow-sm bg-[#FAF4EA]">
+                      <img
+                        src={user.photoURL}
+                        alt={user.fullName || 'Profile'}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                        onError={() => setAvatarError(true)}
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-11 h-11 rounded-full bg-gradient-to-br from-[#2C2420] to-[#5E321F] border border-[#CE8966]/35 text-[#FAF4EA] flex items-center justify-center shrink-0 shadow-sm">
+                      <UserIcon className="w-5 h-5" />
+                    </div>
+                  )}
 
                   {isEditingName ? (
                     <div className="flex items-center gap-1.5 flex-1 min-w-0">

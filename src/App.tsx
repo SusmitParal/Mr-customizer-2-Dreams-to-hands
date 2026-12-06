@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { Home, Brush, ShoppingBag, User, Search, Heart, Loader2, Pencil, Info, ArrowRight, Check, Coins } from 'lucide-react';
+import { Home, Brush, ShoppingBag, User, Search, Heart, Loader2, Pencil, Info, ArrowRight, Check, Coins, MapPin, X, ChevronDown } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shop } from './components/Shop';
 import { ProductDetail } from './components/ProductDetail';
@@ -10,7 +10,7 @@ import { SearchView } from './components/SearchView';
 import { QuantityControl } from './components/QuantityControl';
 import { CompleteProfileGate } from './components/CompleteProfileGate';
 
-import { Product, CartItem, Customization, Order } from './types';
+import { Product, CartItem, Customization, Order, SavedAddress } from './types';
 import { PRODUCTS as MOCK_PRODUCTS } from './data';
 import { auth } from './firebase';
 import { onAuthStateChanged, signOut as firebaseSignOut, User as FirebaseUser } from 'firebase/auth';
@@ -31,6 +31,7 @@ interface AppUser {
   email?: string | null;
   phone?: string | null;
   fullName?: string;
+  photoURL?: string | null;
   coins?: number;
   location?: string;
   gender?: string;
@@ -71,13 +72,18 @@ export default function App() {
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersCount, setOrdersCount] = useState(0);
   const [userLocation, setUserLocation] = useState<string>('');
+  const [defaultAddress, setDefaultAddress] = useState<SavedAddress | null>(null);
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [checkingProfile, setCheckingProfile] = useState(false);
   const [incompleteGoogleUser, setIncompleteGoogleUser] = useState<FirebaseUser | null>(null);
   const [useRds, setUseRds] = useState(true);
+  const [headerAvatarError, setHeaderAvatarError] = useState(false);
+  const [authResolved, setAuthResolved] = useState(false);
   const firestoreHydratedUidRef = useRef<string | null>(null);
+  const hasAutoPromptedLocationRef = useRef(false);
 
   const notify = (msg: string) => {
     setToastMessage(msg);
@@ -97,12 +103,22 @@ export default function App() {
     const savedOnboarded = localStorage.getItem('mr_customizer_onboarded') === 'true';
     const savedLoc = localStorage.getItem(`mr_customizer_loc_${fbUser.uid}`) || '';
     const savedName = localStorage.getItem(`mr_customizer_name_${fbUser.uid}`) || '';
+    const savedDefaultRaw = localStorage.getItem(`mr_customizer_default_addr_${fbUser.uid}`);
+    if (savedDefaultRaw) {
+      try {
+        const parsed = JSON.parse(savedDefaultRaw) as SavedAddress;
+        setDefaultAddress(parsed);
+      } catch {
+        // Ignore parse error
+      }
+    }
     if (savedLoc) setUserLocation(savedLoc);
     return {
       id: fbUser.uid,
       email: fbUser.email,
       phone: fbUser.phoneNumber,
       fullName: savedName || fbUser.displayName || fbUser.phoneNumber || 'Studio Member',
+      photoURL: fbUser.photoURL || null,
       location: savedLoc || undefined,
       onboarded: savedOnboarded || true,
     };
@@ -142,8 +158,12 @@ export default function App() {
         setIncompleteGoogleUser(null);
         setCheckingProfile(false);
         handleUserChange(null);
+        setDefaultAddress(null);
+        setSavedAddresses([]);
+        setUserLocation('');
         setOrders([]);
         setOrdersCount(0);
+        setAuthResolved(true);
         return;
       }
 
@@ -168,6 +188,7 @@ export default function App() {
         if (mapped && remoteDoc) {
           mapped.fullName = remoteDoc.name || remoteDoc.fullName || mapped.fullName;
           mapped.phone = remoteDoc.phone || mapped.phone;
+          mapped.photoURL = fbUser.photoURL || remoteDoc.photoURL || mapped.photoURL || null;
           mapped.coins = remoteDoc.coins;
         }
         handleUserChange(mapped);
@@ -175,8 +196,16 @@ export default function App() {
         const remoteOrders = await loadUserOrders(fbUser.uid);
 
         if (remoteDoc) {
-          if (remoteDoc.location) {
+          if (remoteDoc.defaultAddress) {
+            setDefaultAddress(remoteDoc.defaultAddress);
+            setUserLocation(
+              remoteDoc.defaultAddress.formattedAddress || remoteDoc.location || ''
+            );
+          } else if (remoteDoc.location) {
             setUserLocation(remoteDoc.location);
+          }
+          if (Array.isArray(remoteDoc.addresses)) {
+            setSavedAddresses(remoteDoc.addresses);
           }
           if (remoteDoc.currency) {
             try {
@@ -224,6 +253,7 @@ export default function App() {
         // Structured Firestore error already logged in handleFirestoreError
       } finally {
         setCheckingProfile(false);
+        setAuthResolved(true);
       }
     });
 
@@ -231,6 +261,29 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (
+      !authResolved ||
+      showSplash ||
+      checkingProfile ||
+      incompleteGoogleUser ||
+      defaultAddress ||
+      userLocation ||
+      hasAutoPromptedLocationRef.current
+    ) {
+      return;
+    }
+    hasAutoPromptedLocationRef.current = true;
+    setShowLocationModal(true);
+  }, [
+    authResolved,
+    showSplash,
+    checkingProfile,
+    incompleteGoogleUser,
+    defaultAddress,
+    userLocation,
+  ]);
 
   useEffect(() => {
     if (!user || firestoreHydratedUidRef.current !== user.id) return;
@@ -257,6 +310,7 @@ export default function App() {
   }, []);
 
   const handleUserChange = (newUser: AppUser | null) => {
+    setHeaderAvatarError(false);
     setUser(newUser);
     if (newUser && !newUser.onboarded) {
       setShowOnboarding(true);
@@ -281,11 +335,13 @@ export default function App() {
 
   const handleProfileGateCompleted = (profile: CompletedProfileData) => {
     setIncompleteGoogleUser(null);
+    setHeaderAvatarError(false);
     setUser({
       id: profile.uid,
       email: profile.email,
       phone: profile.phone,
       fullName: profile.name,
+      photoURL: profile.photoURL || auth.currentUser?.photoURL || null,
       coins: profile.coins,
       onboarded: true,
     });
@@ -406,7 +462,7 @@ export default function App() {
         user.id,
         currentCart,
         subtotalAmount,
-        userLocation || user.location,
+        defaultAddress?.formattedAddress || userLocation || user.location,
         rdsToRedeem
       );
     } catch {
@@ -451,9 +507,65 @@ export default function App() {
     }
     firestoreHydratedUidRef.current = null;
     setUser(null);
+    setDefaultAddress(null);
+    setSavedAddresses([]);
+    setUserLocation('');
     setOrders([]);
     setOrdersCount(0);
     notify('Logged out safely.');
+  };
+
+  const handleSaveAddress = async (address: SavedAddress) => {
+    const nextAddresses = [
+      address,
+      ...savedAddresses.filter(
+        (existing) =>
+          (existing.id && address.id ? existing.id !== address.id : true) &&
+          existing.formattedAddress !== address.formattedAddress
+      ),
+    ].slice(0, 20);
+
+    setDefaultAddress(address);
+    setSavedAddresses(nextAddresses);
+    setUserLocation(address.formattedAddress);
+    setUser((prev) => (prev ? { ...prev, location: address.formattedAddress } : prev));
+
+    if (user) {
+      try {
+        localStorage.setItem(`mr_customizer_loc_${user.id}`, address.formattedAddress);
+        localStorage.setItem(`mr_customizer_default_addr_${user.id}`, JSON.stringify(address));
+      } catch {
+        // Ignore storage error
+      }
+      await saveUserDocument(user.id, {
+        defaultAddress: address,
+        addresses: nextAddresses,
+        location: address.formattedAddress,
+      });
+      notify(`Delivery address saved (${address.label})`);
+    } else {
+      notify('Delivery area selected! Sign in to save it to your account.');
+    }
+    setShowLocationModal(false);
+  };
+
+  const handleSelectDefaultAddress = (address: SavedAddress) => {
+    setDefaultAddress(address);
+    setUserLocation(address.formattedAddress);
+    setUser((prev) => (prev ? { ...prev, location: address.formattedAddress } : prev));
+    if (user) {
+      try {
+        localStorage.setItem(`mr_customizer_loc_${user.id}`, address.formattedAddress);
+        localStorage.setItem(`mr_customizer_default_addr_${user.id}`, JSON.stringify(address));
+      } catch {
+        // Ignore storage error
+      }
+      void saveUserDocument(user.id, {
+        defaultAddress: address,
+        location: address.formattedAddress,
+      }).catch(() => {});
+    }
+    notify(`Active address switched to ${address.label}`);
   };
 
   const addToCart = (product: Product, customization: Customization, quantity = 1) => {
@@ -610,70 +722,109 @@ export default function App() {
       </AnimatePresence>
 
       {activeTab !== 'studio' && (
-        <header className="sticky top-0 z-40 bg-bg-primary/80 backdrop-blur-2xl border-b border-border-main/30 px-6 py-4 max-w-lg mx-auto flex justify-between items-center h-20">
-          <div className="flex-1 flex items-center">
-            <button
-              type="button"
-              onClick={() => {
-                setActiveTab('profile');
-                setSelectedProduct(null);
-              }}
-              aria-label="RDs Balance"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-bg-secondary border border-accent-primary/30 text-text-main hover:border-accent-primary transition-all active:scale-95 shadow-xs"
-            >
-              <Coins className="w-3.5 h-3.5 text-accent-primary shrink-0" />
-              <span className="text-[11px] font-black tracking-tight whitespace-nowrap">
-                {availableRds} RDs
-              </span>
-            </button>
-          </div>
-
-          <div className="flex flex-col items-center gap-1.5 flex-1">
-            <div className="w-10 h-10 rounded-full overflow-hidden border-2 border-accent-border/20 shadow-md p-0.5 bg-white/5 backdrop-blur-sm">
-              <img 
-                src="/logo.png" 
-                alt="Logo" 
-                className="w-full h-full object-cover rounded-full"
-                onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo.jpg'; }}
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black tracking-[0.3em] text-text-main uppercase leading-none">MR</span>
-              <span className="text-[10px] font-black tracking-[0.3em] text-accent-primary uppercase leading-none">CUSTOMIZER</span>
-            </div>
-          </div>
-
-          <div className="flex-1 flex justify-end items-center gap-1">
-            <button
-              onClick={() => {
-                setActiveTab('profile');
-                setSelectedProduct(null);
-              }}
-              aria-label="Profile"
-              className={`relative p-2 transition-all active:scale-90 ${
-                activeTab === 'profile' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
-              }`}
-            >
-              <User className="w-5 h-5 stroke-[1.8]" />
-            </button>
-            <button 
-              onClick={() => {
-                setActiveTab('cart');
-                setSelectedProduct(null);
-              }}
-              aria-label="Cart"
-              className={`relative p-2 transition-all active:scale-90 ${
-                activeTab === 'cart' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
-              }`}
-            >
-              <ShoppingBag className="w-5 h-5 stroke-[1.8]" />
-              {cart.length > 0 && (
-                <span className="absolute top-1 right-1 w-3.5 h-3.5 copper-btn text-[8px] font-black rounded-full flex items-center justify-center">
-                  {cart.reduce((acc, item) => acc + item.quantity, 0)}
+        <header className="sticky top-0 z-40 bg-bg-primary/90 backdrop-blur-2xl border-b border-border-main/30 px-5 pt-3 pb-2.5 max-w-lg mx-auto space-y-2">
+          <div className="flex justify-between items-center">
+            <div className="flex-1 flex items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('profile');
+                  setSelectedProduct(null);
+                }}
+                aria-label="RDs Balance"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-bg-secondary border border-accent-primary/30 text-text-main hover:border-accent-primary transition-all active:scale-95 shadow-xs"
+              >
+                <Coins className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+                <span className="text-[11px] font-black tracking-tight whitespace-nowrap">
+                  {availableRds} RDs
                 </span>
-              )}
-            </button>
+              </button>
+            </div>
+
+            <div className="flex flex-col items-center gap-1 flex-1">
+              <div className="w-9 h-9 rounded-full overflow-hidden border-2 border-accent-border/20 shadow-md p-0.5 bg-white/5 backdrop-blur-sm">
+                <img
+                  src="/logo.png"
+                  alt="Logo"
+                  className="w-full h-full object-cover rounded-full"
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).src = '/logo.jpg'; }}
+                />
+              </div>
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] font-black tracking-[0.28em] text-text-main uppercase leading-none">MR</span>
+                <span className="text-[10px] font-black tracking-[0.28em] text-accent-primary uppercase leading-none">CUSTOMIZER</span>
+              </div>
+            </div>
+
+            <div className="flex-1 flex justify-end items-center gap-1.5">
+              <button
+                onClick={() => {
+                  setActiveTab('cart');
+                  setSelectedProduct(null);
+                }}
+                aria-label="Cart"
+                className={`relative p-2 transition-all active:scale-90 ${
+                  activeTab === 'cart' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
+                }`}
+              >
+                <ShoppingBag className="w-5 h-5 stroke-[1.8]" />
+                {cart.length > 0 && (
+                  <span className="absolute top-1 right-1 w-3.5 h-3.5 copper-btn text-[8px] font-black rounded-full flex items-center justify-center">
+                    {cart.reduce((acc, item) => acc + item.quantity, 0)}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('profile');
+                  setSelectedProduct(null);
+                }}
+                aria-label="Profile"
+                className={`relative p-1.5 transition-all active:scale-90 ${
+                  activeTab === 'profile' ? 'text-accent-primary' : 'text-text-main hover:text-accent-primary'
+                }`}
+              >
+                {user?.photoURL && !headerAvatarError ? (
+                  <span
+                    className={`block w-7 h-7 rounded-full overflow-hidden border-2 transition-colors ${
+                      activeTab === 'profile'
+                        ? 'border-accent-primary shadow-sm'
+                        : 'border-accent-primary/40 hover:border-accent-primary'
+                    }`}
+                  >
+                    <img
+                      src={user.photoURL}
+                      alt={user.fullName || 'Profile'}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                      onError={() => setHeaderAvatarError(true)}
+                    />
+                  </span>
+                ) : (
+                  <User className="w-5 h-5 stroke-[1.8]" />
+                )}
+              </button>
+            </div>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setShowLocationModal(true)}
+            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-bg-secondary/80 border border-border-main/60 hover:border-accent-primary/50 transition-colors text-left"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <MapPin className="w-3.5 h-3.5 text-accent-primary shrink-0" />
+              <span className="text-[11px] text-text-muted font-bold shrink-0">
+                Deliver to
+              </span>
+              <span className="text-[11px] font-black text-text-main truncate">
+                {defaultAddress
+                  ? `${defaultAddress.label} • ${defaultAddress.area || defaultAddress.city}${defaultAddress.pincode ? ` - ${defaultAddress.pincode}` : ''}`
+                  : userLocation || 'Select delivery location'}
+              </span>
+            </div>
+            <ChevronDown className="w-3.5 h-3.5 text-text-muted shrink-0" />
+          </button>
         </header>
       )}
 
@@ -911,6 +1062,29 @@ export default function App() {
                     </div>
                   )}
                   <div className="pt-6 border-t border-accent-border/10 space-y-5">
+                    <div className="rounded-2xl bg-bg-secondary border border-border-main p-4 flex items-center justify-between gap-3 shadow-xs">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-accent-primary/12 border border-accent-primary/25 flex items-center justify-center shrink-0">
+                          <MapPin className="w-4 h-4 text-accent-primary" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-black uppercase tracking-wider text-text-muted">
+                            {defaultAddress ? `Delivery Location • ${defaultAddress.label}` : 'Delivery Location'}
+                          </p>
+                          <p className="text-xs font-bold text-text-main truncate">
+                            {defaultAddress?.formattedAddress || userLocation || user?.location || 'No delivery address added yet'}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowLocationModal(true)}
+                        className="px-3 py-1.5 rounded-xl bg-bg-primary border border-border-main hover:border-accent-primary text-[11px] font-black uppercase tracking-wider text-accent-border shrink-0 transition-colors"
+                      >
+                        {defaultAddress || userLocation || user?.location ? 'Change' : 'Select'}
+                      </button>
+                    </div>
+
                     {user && availableRds > 0 && (
                       <div className="rounded-2xl bg-bg-secondary border border-accent-primary/30 p-4 flex items-center justify-between gap-3 shadow-xs">
                         <div className="flex items-center gap-3 min-w-0">
@@ -1085,6 +1259,9 @@ export default function App() {
                 orders={orders}
                 wishlistCount={wishlist.length}
                 userLocation={userLocation}
+                defaultAddress={defaultAddress}
+                savedAddresses={savedAddresses}
+                onSelectDefaultAddress={handleSelectDefaultAddress}
                 theme={theme}
                 onSetTheme={setTheme}
                 onBack={() => setActiveTab('home')}
@@ -1274,25 +1451,39 @@ export default function App() {
           </motion.div>
         )}
         {showLocationModal && (
-          <div className="fixed inset-0 z-[100] bg-bg-primary p-6 flex flex-col justify-center">
-            <h2 className="text-xl font-black uppercase text-text-main mb-6">Select Location</h2>
-            <div className="rounded-[40px] overflow-hidden shadow-2xl border border-accent-border/10">
-              <AddressLocator onLocationFound={(loc) => {
-                const formatted = `${loc.lat.toFixed(4)}, ${loc.lng.toFixed(4)}`;
-                setUserLocation(formatted);
-                if (user) {
-                  try {
-                    localStorage.setItem(`mr_customizer_loc_${user.id}`, formatted);
-                  } catch {
-                    // Ignore storage error
-                  }
-                  void saveUserDocument(user.id, { location: formatted });
-                }
-                setShowLocationModal(false);
-                notify(`Location updated to: ${formatted}`);
-              }} />
+          <div
+            className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm p-3 sm:p-5 flex items-center justify-center"
+            onClick={() => setShowLocationModal(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg max-h-[94vh] overflow-y-auto rounded-3xl bg-bg-secondary border border-border-main shadow-2xl p-4 sm:p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-black uppercase tracking-tight text-text-main">
+                    Select Delivery Location
+                  </h2>
+                  <p className="text-xs text-text-muted">
+                    Move the map pin or use GPS to set your exact delivery spot
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLocationModal(false)}
+                  aria-label="Close location picker"
+                  className="p-2 rounded-xl bg-bg-primary border border-border-main text-text-muted hover:text-text-main transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <AddressLocator
+                initialAddress={defaultAddress}
+                fallbackLocation={userLocation || user?.location}
+                onSaveAddress={handleSaveAddress}
+              />
             </div>
-            <button className="mt-8 btn-primary" onClick={() => setShowLocationModal(false)}>Close</button>
           </div>
         )}
         {toastMessage && (
