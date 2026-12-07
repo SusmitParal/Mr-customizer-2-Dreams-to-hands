@@ -1,9 +1,8 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { ChevronRight, Loader2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { auth, googleProvider, setupRecaptcha } from '../firebase';
 import { signInWithPopup, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
-import { saveUserDocument } from '../lib/firestore';
 
 interface OnboardingProps {
   onComplete: () => void;
@@ -21,19 +20,27 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
 
   const languages = ['English', 'Hindi', 'Bengali', 'Marathi', 'Tamil', 'Telugu'];
 
-  const finishOnboarding = async () => {
+  const resetRecaptcha = () => {
+    if (recaptchaRef.current) {
+      try {
+        recaptchaRef.current.clear();
+      } catch {
+        // Ignore clear error
+      }
+      recaptchaRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      resetRecaptcha();
+    };
+  }, []);
+
+  const finishOnboarding = () => {
     try {
       localStorage.setItem('mr_customizer_language', language);
       localStorage.setItem('mr_customizer_onboarded', 'true');
-      const isGoogleUser = auth.currentUser?.providerData?.some(
-        (p) => p.providerId === 'google.com'
-      );
-      if (auth.currentUser && !isGoogleUser) {
-        await saveUserDocument(auth.currentUser.uid, {
-          language,
-          onboarded: true,
-        });
-      }
     } catch {
       // Ignore storage failures
     }
@@ -49,13 +56,13 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     setLoading(true);
     setError(null);
     try {
-      if (!recaptchaRef.current) {
-        recaptchaRef.current = setupRecaptcha('onboarding-recaptcha-container');
-      }
+      resetRecaptcha();
+      recaptchaRef.current = setupRecaptcha('onboarding-recaptcha-container');
       const formatted = cleaned.length === 10 ? `+91${cleaned}` : `+${cleaned}`;
       const result = await signInWithPhoneNumber(auth, formatted, recaptchaRef.current);
       setConfirmationResult(result);
     } catch (err: any) {
+      resetRecaptcha();
       setError(err?.message || 'Unable to send OTP right now.');
     } finally {
       setLoading(false);
@@ -68,7 +75,8 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     setError(null);
     try {
       await confirmationResult.confirm(otp.trim());
-      await finishOnboarding();
+      resetRecaptcha();
+      finishOnboarding();
     } catch {
       setError('Invalid OTP. Please try again.');
     } finally {
@@ -81,7 +89,7 @@ export const Onboarding: React.FC<OnboardingProps> = ({ onComplete }) => {
     setError(null);
     try {
       await signInWithPopup(auth, googleProvider);
-      await finishOnboarding();
+      finishOnboarding();
     } catch (err: any) {
       setError(err?.message || 'Google Sign-In failed.');
     } finally {

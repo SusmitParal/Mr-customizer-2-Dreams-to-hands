@@ -148,12 +148,27 @@ service cloud.firestore {
 
     function isValidStudioDesign(data, userId) {
       return data.keys().hasAll(['userId', 'category', 'baseColor', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['userId', 'category', 'keychainShape', 'baseColor', 'customText', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'userId', 'category', 'keychainShape', 'baseColor', 'customText',
+          'textColor', 'fontStyle', 'textSize', 'placement',
+          'photoX', 'photoY', 'photoScale', 'photoRotation',
+          'designImageUrl', 'sourcePhotoUrl', 'createdAt', 'updatedAt'
+        ])
         && data.userId is string && data.userId.size() <= 128 && data.userId == userId
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 80
         && (!('keychainShape' in data) || (data.keychainShape is string && data.keychainShape.size() <= 32))
         && data.baseColor is string && data.baseColor.size() >= 1 && data.baseColor.size() <= 32
         && (!('customText' in data) || (data.customText is string && data.customText.size() <= 120))
+        && (!('textColor' in data) || (data.textColor is string && data.textColor.size() <= 32))
+        && (!('fontStyle' in data) || data.fontStyle in ['sans', 'serif', 'mono', 'display', 'script'])
+        && (!('textSize' in data) || (data.textSize is number && data.textSize >= 12 && data.textSize <= 240))
+        && (!('placement' in data) || data.placement in ['front', 'center', 'back'])
+        && (!('photoX' in data) || (data.photoX is number && data.photoX >= -1 && data.photoX <= 1))
+        && (!('photoY' in data) || (data.photoY is number && data.photoY >= -1 && data.photoY <= 1))
+        && (!('photoScale' in data) || (data.photoScale is number && data.photoScale >= 0.1 && data.photoScale <= 4))
+        && (!('photoRotation' in data) || (data.photoRotation is number && data.photoRotation >= -360 && data.photoRotation <= 360))
+        && (!('designImageUrl' in data) || (data.designImageUrl is string && data.designImageUrl.size() <= 1000))
+        && (!('sourcePhotoUrl' in data) || (data.sourcePhotoUrl is string && data.sourcePhotoUrl.size() <= 1000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -259,7 +274,8 @@ service cloud.firestore {
           'userId', 'items', 'total', 'deliveryLocation', 'status', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'items', 'total', 'subtotal', 'rdsUsed', 'deliveryLocation', 'status', 'createdAt'
+          'userId', 'items', 'total', 'subtotal', 'rdsUsed', 'deliveryLocation',
+          'designImageUrl', 'sourcePhotoUrl', 'acceptDeadline', 'status', 'createdAt'
         ])
         && data.userId is string
         && data.userId.size() <= 128
@@ -276,7 +292,10 @@ service cloud.firestore {
         && (!('rdsUsed' in data) || (data.rdsUsed is number && data.rdsUsed >= 0 && data.rdsUsed <= 1000000))
         && data.deliveryLocation is string
         && data.deliveryLocation.size() <= 300
-        && data.status == 'pending'
+        && (!('designImageUrl' in data) || (data.designImageUrl is string && data.designImageUrl.size() <= 1000))
+        && (!('sourcePhotoUrl' in data) || (data.sourcePhotoUrl is string && data.sourcePhotoUrl.size() <= 1000))
+        && (!('acceptDeadline' in data) || data.acceptDeadline is timestamp || (data.acceptDeadline is string && data.acceptDeadline.size() <= 64))
+        && data.status in ['awaiting_dealer', 'pending']
         && data.createdAt == request.time;
     }
 
@@ -405,7 +424,7 @@ service cloud.firestore {
         allow update: if isAdmin() && isValidId(userId) && isValidId(orderId)
           && incoming().userId == existing().userId
           && incoming().createdAt == existing().createdAt
-          && incoming().status in ['pending', 'processing', 'shipped', 'delivered', 'cancelled']
+          && incoming().status in ['awaiting_dealer', 'pending', 'processing', 'shipped', 'delivered', 'cancelled']
           && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
         allow delete: if false;
       }

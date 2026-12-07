@@ -1,469 +1,519 @@
-import React, { useState, Suspense, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronRight,
   LayoutGrid,
   Sparkles,
   ArrowLeft,
   Loader2,
-  Upload,
+  Image as ImageIcon,
   Type,
+  Palette,
   Save,
   X,
   Trash2,
   Check,
+  Box,
+  Layers,
+  AlertCircle,
 } from 'lucide-react';
-import { motion } from 'framer-motion';
-import { Canvas } from '@react-three/fiber';
-import {
-  OrbitControls,
-  PerspectiveCamera,
-  Center,
-  Float,
-  Environment,
-  ContactShadows,
-  Decal,
-  useTexture,
-} from '@react-three/drei';
-import * as THREE from 'three';
 import { STUDIO_CATEGORIES } from '../data';
-import { StudioDesign } from '../types';
+import {
+  DesignPlacement,
+  FontStyleKey,
+  StudioDesign,
+} from '../types';
 import {
   saveStudioDesignToFirestore,
   deleteStudioDesignFromFirestore,
 } from '../lib/firestore';
+import {
+  exportDesignCanvasBlob,
+  loadImageElement,
+  PLACEMENT_OPTIONS,
+} from '../utils/designCanvas';
+import { uploadDesignImage } from '../utils/uploadImage';
+import { DesignCanvas2D } from './DesignCanvas2D';
+import { StudioCanvas3D } from './StudioCanvas3D';
+import { PhotoQuickControls, TextQuickControls } from './CustomizeControls';
 
 const KEYCHAIN_SHAPES = [
-  { id: 'circle', name: 'Circle', geometry: () => <cylinderGeometry args={[1.5, 1.5, 0.1, 64]} /> },
-  { id: 'square', name: 'Square', geometry: () => <boxGeometry args={[2.5, 2.5, 0.1]} /> },
-  {
-    id: 'heart',
-    name: 'Heart',
-    geometry: () => (
-      <extrudeGeometry
-        args={[
-          (() => {
-            const shape = new THREE.Shape();
-            const x = 0;
-            const y = 0;
-            shape.moveTo(x + 5, y + 5);
-            shape.bezierCurveTo(x + 5, y + 5, x + 4, y, x, y);
-            shape.bezierCurveTo(x - 6, y, x - 6, y + 7, x - 6, y + 7);
-            shape.bezierCurveTo(x - 6, y + 11, x - 3, y + 15.4, x + 5, y + 19);
-            shape.bezierCurveTo(x + 12, y + 15.4, x + 16, y + 11, x + 16, y + 7);
-            shape.bezierCurveTo(x + 16, y + 7, x + 16, y, x + 10, y);
-            shape.bezierCurveTo(x + 7, y, x + 5, y + 5, x + 5, y + 5);
-            return shape;
-          })(),
-          { depth: 0.2, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05 },
-        ]}
-        scale={[0.15, -0.15, 1]}
-      />
-    ),
-  },
+  { id: 'circle', name: 'Circle' },
+  { id: 'square', name: 'Square' },
+  { id: 'heart', name: 'Heart' },
 ];
 
-const BASE_COLORS = ['#FFFFFF', '#231F1C', '#AD603D', '#3B4252', '#E5DDD0'];
+const BASE_COLORS = ['#FFFFFF', '#231F1C', '#AD603D', '#3B4252', '#E5DDD0', '#1E3A5F', '#2E5A44'];
 
-const DecalLayer = ({
-  url,
-  text,
-  category,
-}: {
-  url?: string;
-  text?: string;
+interface StudioInitialConfig {
   category: string;
-}) => {
-  const cat = category.toLowerCase();
-
-  const position: [number, number, number] =
-    cat.includes('mug') || cat.includes('bottle')
-      ? [0, 0, 1.25]
-      : cat.includes('cap')
-      ? [0, 0.8, 1.2]
-      : cat.includes('shirt') || cat.includes('hoodie')
-      ? [0, 0.5, 0.3]
-      : [0, 0, 0.6];
-
-  const scale: [number, number, number] =
-    cat.includes('pen')
-      ? [0.2, 0.2, 0.2]
-      : cat.includes('card') || cat.includes('tag')
-      ? [1.5, 1, 1]
-      : [2.5, 2.5, 1];
-
-  return (
-    <Suspense fallback={null}>
-      {url && <ImageDecal url={url} position={position} scale={scale} />}
-      {text && <TextDecal text={text} position={position} scale={scale} />}
-    </Suspense>
-  );
-};
-
-const ImageDecal = ({
-  url,
-  position,
-  scale,
-}: {
-  url: string;
-  position: [number, number, number];
-  scale: [number, number, number];
-}) => {
-  const texture = useTexture(url);
-  return <Decal position={position} rotation={[0, 0, 0]} scale={scale} map={texture} />;
-};
-
-const TextDecal = ({
-  text,
-  position,
-  scale,
-}: {
-  text: string;
-  position: [number, number, number];
-  scale: [number, number, number];
-}) => {
-  const textTexture = React.useMemo(() => {
-    const canvas = document.createElement('canvas');
-    canvas.width = 512;
-    canvas.height = 512;
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.clearRect(0, 0, 512, 512);
-      ctx.font = 'bold 72px sans-serif';
-      ctx.fillStyle = '#AD603D';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text.toUpperCase(), 256, 256);
-    }
-    return new THREE.CanvasTexture(canvas);
-  }, [text]);
-
-  return <Decal position={position} rotation={[0, 0, 0]} scale={scale} map={textTexture} />;
-};
-
-const StudioObject: React.FC<{
-  category: string;
-  baseColor: string;
   keychainShape?: string;
-  decalUrl?: string;
+  baseColor?: string;
   customText?: string;
-}> = ({ category, baseColor, keychainShape, decalUrl, customText }) => {
-  const getModel = () => {
-    const cat = category.toLowerCase();
-
-    if (cat.includes('mug')) {
-      return (
-        <group>
-          <mesh castShadow receiveShadow>
-            <cylinderGeometry args={[1.2, 1.2, 2.8, 64, 1, true]} />
-            <meshStandardMaterial color={baseColor} roughness={0.1} side={THREE.DoubleSide} metalness={0.08} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[0, -1.4, 0]} rotation={[-Math.PI / 2, 0, 0]}>
-            <circleGeometry args={[1.2, 64]} />
-            <meshStandardMaterial color={baseColor} roughness={0.1} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[1.2, 0, 0]} rotation={[0, 0, Math.PI / 2]}>
-            <torusGeometry args={[0.7, 0.15, 16, 100, Math.PI]} />
-            <meshStandardMaterial color={baseColor} roughness={0.1} />
-          </mesh>
-        </group>
-      );
-    }
-
-    if (cat.includes('t-shirt') || cat.includes('shirt') || cat.includes('hoodie')) {
-      return (
-        <group>
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[3.2, 4.2, 0.3]} />
-            <meshStandardMaterial color={baseColor} roughness={0.65} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[-1.9, 1.4, 0]} rotation={[0, 0, Math.PI / 4]}>
-            <boxGeometry args={[1.2, 1.4, 0.3]} />
-            <meshStandardMaterial color={baseColor} roughness={0.65} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[1.9, 1.4, 0]} rotation={[0, 0, -Math.PI / 4]}>
-            <boxGeometry args={[1.2, 1.4, 0.3]} />
-            <meshStandardMaterial color={baseColor} roughness={0.65} />
-          </mesh>
-          {cat.includes('hoodie') && (
-            <group position={[0, 2.4, -0.3]}>
-              <mesh castShadow receiveShadow rotation={[Math.PI, 0, 0]}>
-                <sphereGeometry args={[0.9, 32, 32, 0, Math.PI * 2, 0, Math.PI / 2]} />
-                <meshStandardMaterial color={baseColor} roughness={0.65} />
-              </mesh>
-            </group>
-          )}
-        </group>
-      );
-    }
-
-    if (cat.includes('cap')) {
-      return (
-        <group position={[0, -0.5, 0]}>
-          <mesh castShadow receiveShadow>
-            <sphereGeometry args={[1.6, 64, 64, 0, Math.PI * 2, 0, Math.PI / 2]} />
-            <meshStandardMaterial color={baseColor} roughness={0.75} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[0, 0, 1.4]} rotation={[0.2, 0, 0]}>
-            <boxGeometry args={[2.8, 0.08, 2.2]} />
-            <meshStandardMaterial color={baseColor} roughness={0.75} />
-          </mesh>
-        </group>
-      );
-    }
-
-    if (cat.includes('bottle')) {
-      return (
-        <group>
-          <mesh castShadow receiveShadow>
-            <cylinderGeometry args={[0.8, 0.8, 3.2, 64]} />
-            <meshStandardMaterial color={baseColor} roughness={0.12} metalness={0.2} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[0, 1.8, 0]}>
-            <sphereGeometry args={[0.8, 64, 64, 0, Math.PI * 2, 0, Math.PI / 2]} />
-            <meshStandardMaterial color={baseColor} roughness={0.12} />
-          </mesh>
-          <mesh castShadow receiveShadow position={[0, 2.1, 0]}>
-            <cylinderGeometry args={[0.3, 0.3, 0.5, 32]} />
-            <meshStandardMaterial color={baseColor} roughness={0.12} />
-          </mesh>
-        </group>
-      );
-    }
-
-    const getGeometry = () => {
-      if (cat === 'keychains' && keychainShape) {
-        const shape = KEYCHAIN_SHAPES.find((s) => s.id === keychainShape);
-        return shape?.geometry();
-      }
-      if (cat.includes('watch')) return <cylinderGeometry args={[1, 1, 0.15, 64]} />;
-      if (cat.includes('phone') || cat.includes('case')) return <boxGeometry args={[1.8, 3.8, 0.1]} />;
-      return <boxGeometry args={[2.5, 2.5, 2.5]} />;
-    };
-
-    return (
-      <mesh castShadow receiveShadow rotation={cat === 'keychains' ? [Math.PI / 2, 0, 0] : [0, 0, 0]}>
-        {getGeometry()}
-        <meshStandardMaterial color={baseColor} roughness={0.18} metalness={0.08} />
-      </mesh>
-    );
-  };
-
-  return (
-    <group>
-      {getModel()}
-      {(decalUrl || customText) && (
-        <DecalLayer url={decalUrl} text={customText} category={category} />
-      )}
-    </group>
-  );
-};
+  textColor?: string;
+  fontStyle?: FontStyleKey;
+  textSize?: number;
+  placement?: DesignPlacement;
+  photoX?: number;
+  photoY?: number;
+  photoScale?: number;
+  photoRotation?: number;
+  sourcePhotoUrl?: string;
+}
 
 interface StudioViewportProps {
-  category: string;
-  initialShape?: string;
-  initialColor?: string;
-  initialText?: string;
+  config: StudioInitialConfig;
   userId?: string | null;
   onBack: () => void;
   onNotify?: (msg: string) => void;
 }
 
+type StudioDrawerTab = 'none' | 'color' | 'photo' | 'text';
+
 const StudioViewport: React.FC<StudioViewportProps> = ({
-  category,
-  initialShape = 'circle',
-  initialColor = '#FFFFFF',
-  initialText = '',
+  config,
   userId,
   onBack,
   onNotify,
 }) => {
-  const [keychainShape, setKeychainShape] = useState(initialShape);
-  const [baseColor, setBaseColor] = useState(initialColor);
-  const [userImage, setUserImage] = useState<string | null>(null);
-  const [customText, setCustomText] = useState(initialText);
-  const [showTextEditor, setShowTextEditor] = useState(false);
-  const [draftText, setDraftText] = useState(initialText);
+  const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
+  const [drawerTab, setDrawerTab] = useState<StudioDrawerTab>('none');
+
+  const [keychainShape, setKeychainShape] = useState(config.keychainShape || 'circle');
+  const [baseColor, setBaseColor] = useState(config.baseColor || '#FFFFFF');
+
+  const [photoSrc, setPhotoSrc] = useState<string | null>(config.sourcePhotoUrl || null);
+  const [sourcePhotoFile, setSourcePhotoFile] = useState<File | null>(null);
+  const [uploadedSourceUrl, setUploadedSourceUrl] = useState<string | undefined>(config.sourcePhotoUrl);
+  const [photoElement, setPhotoElement] = useState<HTMLImageElement | null>(null);
+  const [photoX, setPhotoX] = useState(config.photoX ?? 0);
+  const [photoY, setPhotoY] = useState(config.photoY ?? 0);
+  const [photoScale, setPhotoScale] = useState(config.photoScale ?? 1);
+  const [photoRotation, setPhotoRotation] = useState(config.photoRotation ?? 0);
+
+  const [customText, setCustomText] = useState(config.customText || '');
+  const [textColor, setTextColor] = useState(config.textColor || '#AD603D');
+  const [fontStyle, setFontStyle] = useState<FontStyleKey>(config.fontStyle || 'sans');
+  const [textSize, setTextSize] = useState(config.textSize ?? 64);
+  const [placement, setPlacement] = useState<DesignPlacement>(config.placement || 'center');
+
   const [isSaving, setIsSaving] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      const url = URL.createObjectURL(file);
-      setUserImage(url);
+  const objectUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!photoSrc) {
+      setPhotoElement(null);
+      return;
     }
+    loadImageElement(photoSrc)
+      .then((img) => {
+        if (!cancelled) setPhotoElement(img);
+      })
+      .catch(() => {
+        if (!cancelled) setPhotoElement(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [photoSrc]);
+
+  useEffect(() => {
+    return () => {
+      if (objectUrlRef.current && objectUrlRef.current.startsWith('blob:')) {
+        URL.revokeObjectURL(objectUrlRef.current);
+        objectUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleUploadLocalFile = (file: File) => {
+    const nextUrl = URL.createObjectURL(file);
+    if (objectUrlRef.current && objectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(objectUrlRef.current);
+    }
+    objectUrlRef.current = nextUrl;
+    setSourcePhotoFile(file);
+    setUploadedSourceUrl(undefined);
+    setPhotoSrc(nextUrl);
+    setSaveError(null);
+  };
+
+  const handleRemovePhoto = () => {
+    if (objectUrlRef.current && objectUrlRef.current.startsWith('blob:')) {
+      URL.revokeObjectURL(objectUrlRef.current);
+      objectUrlRef.current = null;
+    }
+    setSourcePhotoFile(null);
+    setUploadedSourceUrl(undefined);
+    setPhotoSrc(null);
+    setPhotoElement(null);
+    setPhotoX(0);
+    setPhotoY(0);
+    setPhotoScale(1);
+    setPhotoRotation(0);
   };
 
   const handleSaveToCloud = async () => {
     if (!userId) {
-      onNotify?.('Sign in via Profile to save your 3D design to Firebase.');
+      onNotify?.('Sign in via Profile to save your design to Firebase.');
       return;
     }
     setIsSaving(true);
+    setSaveError(null);
+    setUploadStatus('Uploading design...');
+
     try {
+      let nextSourcePhotoUrl = uploadedSourceUrl;
+      if (sourcePhotoFile && !nextSourcePhotoUrl) {
+        nextSourcePhotoUrl = await uploadDesignImage(sourcePhotoFile, 'sources');
+        setUploadedSourceUrl(nextSourcePhotoUrl);
+      }
+
+      const compositedBlob = await exportDesignCanvasBlob(
+        {
+          category: config.category,
+          baseColor,
+          photoSrc,
+          photoX,
+          photoY,
+          photoScale,
+          photoRotation,
+          text: customText,
+          textColor,
+          fontStyle,
+          textSize,
+          placement,
+        },
+        0.84
+      );
+
+      const designImageUrl = await uploadDesignImage(compositedBlob, 'designs');
+
+      setUploadStatus('Saving to studio...');
       await saveStudioDesignToFirestore(userId, {
-        category,
-        keychainShape: category.toLowerCase() === 'keychains' ? keychainShape : undefined,
+        category: config.category,
+        keychainShape: config.category.toLowerCase().includes('key') ? keychainShape : undefined,
         baseColor,
-        customText,
+        customText: customText.trim() || undefined,
+        textColor,
+        fontStyle,
+        textSize,
+        placement,
+        photoX,
+        photoY,
+        photoScale,
+        photoRotation,
+        designImageUrl,
+        sourcePhotoUrl: nextSourcePhotoUrl,
       });
+
       setSavedNotice(true);
-      onNotify?.('3D design saved to Firebase.');
-      setTimeout(() => setSavedNotice(false), 2200);
-    } catch {
-      onNotify?.('Failed to save design to Firebase.');
+      onNotify?.('Design uploaded & saved to your studio!');
+      setTimeout(() => setSavedNotice(false), 2400);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Upload failed. Your local edits are safe — please try again.';
+      setSaveError(msg);
+      onNotify?.('Upload failed — local edits preserved.');
     } finally {
       setIsSaving(false);
+      setUploadStatus(null);
     }
   };
 
+  const isKeychain = config.category.toLowerCase().includes('key');
+
   return (
     <div className="flex-1 relative flex flex-col h-full overflow-hidden bg-[#14110F]">
-      <div className="absolute top-6 inset-x-6 z-30 flex justify-between items-center pointer-events-none">
-        <button
-          type="button"
-          onClick={onBack}
-          className="pointer-events-auto flex items-center gap-2 bg-white/8 backdrop-blur-xl border border-white/15 px-4 py-2.5 rounded-full text-white hover:bg-[#AD603D] hover:border-[#AD603D] transition-all active:scale-95"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          <span className="text-xs font-bold">Back</span>
-        </button>
+      {/* Top Bar */}
+      <div className="relative z-30 px-4 sm:px-6 pt-5 pb-3 flex flex-wrap justify-between items-center gap-3 border-b border-white/10 bg-[#14110F]/90 backdrop-blur-xl">
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="flex items-center gap-1.5 bg-white/8 border border-white/15 px-3.5 py-2 rounded-full text-white hover:bg-[#AD603D] hover:border-[#AD603D] transition-all active:scale-95 text-xs font-bold"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <div>
+            <h2 className="text-base sm:text-lg font-black tracking-tight text-white leading-tight">
+              {config.category}
+            </h2>
+            <p className="text-[11px] font-medium text-white/55">
+              {viewMode === '3d' ? 'Drag to orbit · Instant local canvas' : 'High-DPI 2D Mockup · 1024px'}
+            </p>
+          </div>
+        </div>
 
-        <div className="text-right">
-          <h2 className="text-lg sm:text-xl font-black tracking-tight text-white">{category}</h2>
-          <p className="text-[11px] font-medium text-white/55">Drag to orbit · Scroll to zoom</p>
+        {/* 2D Mockup / 3D View Toggle */}
+        <div className="flex items-center p-1 rounded-full bg-white/8 border border-white/15">
+          <button
+            type="button"
+            onClick={() => setViewMode('2d')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
+              viewMode === '2d' ? 'copper-btn' : 'text-white/70 hover:text-white'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            2D Mockup
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('3d')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all ${
+              viewMode === '3d' ? 'copper-btn' : 'text-white/70 hover:text-white'
+            }`}
+          >
+            <Box className="w-3.5 h-3.5" />
+            3D View
+          </button>
         </div>
       </div>
 
-      <div className="flex-1 w-full relative">
-        <Suspense
-          fallback={
-            <div className="absolute inset-0 flex items-center justify-center">
-              <Loader2 className="w-8 h-8 text-[#CE8966] animate-spin" />
+      {/* Interactive Live Viewport (0 uploads while editing) */}
+      <div className="flex-1 w-full relative overflow-hidden">
+        {viewMode === '3d' ? (
+          <StudioCanvas3D
+            category={config.category}
+            baseColor={baseColor}
+            keychainShape={keychainShape}
+            photoElement={photoElement}
+            photoX={photoX}
+            photoY={photoY}
+            photoScale={photoScale}
+            photoRotation={photoRotation}
+            text={customText}
+            textColor={textColor}
+            fontStyle={fontStyle}
+            textSize={textSize}
+            placement={placement}
+          />
+        ) : (
+          <div className="w-full h-full p-6 flex items-center justify-center">
+            <div className="w-full max-w-md aspect-square rounded-3xl overflow-hidden border border-white/15 shadow-2xl bg-[#1C1714]">
+              <DesignCanvas2D
+                category={config.category}
+                baseColor={baseColor}
+                photoElement={photoElement}
+                photoX={photoX}
+                photoY={photoY}
+                photoScale={photoScale}
+                photoRotation={photoRotation}
+                text={customText}
+                textColor={textColor}
+                fontStyle={fontStyle}
+                textSize={textSize}
+                placement={placement}
+                showSafeGuide
+              />
             </div>
-          }
-        >
-          <Canvas shadows dpr={[1, 2]}>
-            <PerspectiveCamera makeDefault position={[0, 0, 12]} fov={30} />
-            <ambientLight intensity={0.6} />
-            <spotLight position={[10, 10, 10]} angle={0.15} penumbra={1} intensity={2} castShadow />
-            <pointLight position={[-10, -10, -10]} intensity={0.8} color="#CE8966" />
+          </div>
+        )}
 
-            <Float speed={1.2} rotationIntensity={0.15} floatIntensity={0.15}>
-              <Center top>
-                <StudioObject
-                  category={category}
-                  baseColor={baseColor}
-                  keychainShape={keychainShape}
-                  decalUrl={userImage || undefined}
-                  customText={customText || undefined}
-                />
-              </Center>
-            </Float>
+        {/* Quick Placement Pills floating neatly */}
+        <div className="absolute top-3 right-4 z-20 flex items-center gap-1 p-1 rounded-full bg-black/55 backdrop-blur-md border border-white/12">
+          {PLACEMENT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setPlacement(opt.id)}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition-colors ${
+                placement === opt.id ? 'copper-btn' : 'text-white/65 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
-            <ContactShadows position={[0, -3, 0]} opacity={0.55} scale={15} blur={2} far={4.5} color="#000000" />
-            <Environment preset="studio" />
-            <OrbitControls makeDefault enableDamping dampingFactor={0.05} minDistance={6} maxDistance={15} />
-          </Canvas>
-        </Suspense>
-      </div>
-
-      {showTextEditor && (
-        <div className="absolute inset-x-6 bottom-28 z-40 max-w-md mx-auto rounded-2xl bg-[#1E1916]/95 border border-white/15 p-4 backdrop-blur-xl shadow-2xl space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-white">Add Custom Lettering</span>
+        {/* Upload Failure Banner (preserves local edits) */}
+        {saveError && (
+          <div className="absolute top-14 inset-x-4 z-30 max-w-md mx-auto rounded-2xl bg-red-950/90 border border-red-400/40 px-4 py-3 text-xs text-red-100 flex items-start gap-2.5 backdrop-blur-md shadow-xl">
+            <AlertCircle className="w-4 h-4 text-red-300 shrink-0 mt-0.5" />
+            <div className="flex-1 min-w-0">
+              <p className="font-bold">Upload could not finish</p>
+              <p className="text-red-200/90 mt-0.5 leading-snug">{saveError}</p>
+            </div>
             <button
               type="button"
-              onClick={() => setShowTextEditor(false)}
-              className="text-white/60 hover:text-white p-1"
+              onClick={() => setSaveError(null)}
+              className="text-red-200 hover:text-white p-0.5"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value.slice(0, 120))}
-              placeholder="Enter lettering..."
-              autoFocus
-              className="flex-1 h-10 rounded-xl bg-black/40 border border-white/15 px-3 text-sm text-white outline-none focus:border-[#CE8966]"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setCustomText(draftText.trim());
-                setShowTextEditor(false);
-              }}
-              className="px-4 h-10 rounded-xl copper-btn text-xs font-bold"
-            >
-              Apply
-            </button>
-          </div>
-        </div>
-      )}
+        )}
 
-      <div className="absolute bottom-6 inset-x-6 z-30 flex flex-wrap justify-between items-end gap-3">
-        <div className="flex flex-col gap-3">
-          {category.toLowerCase() === 'keychains' && (
-            <div className="flex items-center gap-1.5 p-1.5 bg-white/8 backdrop-blur-xl border border-white/10 rounded-xl">
-              {KEYCHAIN_SHAPES.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setKeychainShape(s.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                    keychainShape === s.id
-                      ? 'copper-btn'
-                      : 'text-white/70 hover:text-white'
-                  }`}
-                >
-                  {s.name}
-                </button>
-              ))}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2 p-2 rounded-xl bg-white/8 backdrop-blur-xl border border-white/10">
-            {BASE_COLORS.map((col) => (
+        {/* Active Drawer Overlay */}
+        {drawerTab !== 'none' && (
+          <div className="absolute inset-x-4 bottom-3 z-30 max-w-lg mx-auto max-h-[62vh] overflow-y-auto no-scrollbar rounded-3xl bg-[#1E1916]/96 border border-white/15 p-4 backdrop-blur-xl shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-white/80">
+                {drawerTab === 'color'
+                  ? 'Product Variant & Color'
+                  : drawerTab === 'photo'
+                  ? 'Photo & Placement'
+                  : 'Text & Typography'}
+              </span>
               <button
-                key={col}
                 type="button"
-                onClick={() => setBaseColor(col)}
-                aria-label={`Select color ${col}`}
-                className={`w-6 h-6 rounded-full border-2 transition-transform ${
-                  baseColor === col ? 'border-[#CE8966] scale-110' : 'border-white/25'
-                }`}
-                style={{ backgroundColor: col }}
-              />
-            ))}
-          </div>
+                onClick={() => setDrawerTab('none')}
+                aria-label="Close panel"
+                className="p-1.5 rounded-full bg-white/8 text-white/70 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-          <div className="flex gap-2.5">
-            <label className="cursor-pointer inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1E1916] border border-white/15 text-xs font-bold text-white hover:border-[#CE8966] transition-colors">
-              <Upload className="w-4 h-4 text-[#CE8966]" />
-              <span>Artwork</span>
-              <input type="file" className="hidden" accept="image/*" onChange={handleFileUpload} />
-            </label>
-            <button
-              type="button"
-              onClick={() => {
-                setDraftText(customText);
-                setShowTextEditor(true);
-              }}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#1E1916] border border-white/15 text-xs font-bold text-white hover:border-[#CE8966] transition-colors"
-            >
-              <Type className="w-4 h-4 text-[#CE8966]" />
-              <span>Text</span>
-            </button>
+            {drawerTab === 'color' && (
+              <div className="space-y-4">
+                {isKeychain && (
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-white/60 block mb-2">
+                      Keychain Shape
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {KEYCHAIN_SHAPES.map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          onClick={() => setKeychainShape(s.id)}
+                          className={`py-2 rounded-xl text-xs font-bold border transition-all ${
+                            keychainShape === s.id
+                              ? 'copper-btn border-transparent'
+                              : 'bg-white/6 border-white/12 text-white/75 hover:text-white'
+                          }`}
+                        >
+                          {s.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-white/60 block mb-2">
+                    Base Color
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {BASE_COLORS.map((col) => (
+                      <button
+                        key={col}
+                        type="button"
+                        onClick={() => setBaseColor(col)}
+                        aria-label={`Select color ${col}`}
+                        className={`w-8 h-8 rounded-full border-2 transition-transform ${
+                          baseColor === col ? 'border-[#CE8966] scale-110' : 'border-white/25'
+                        }`}
+                        style={{ backgroundColor: col }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {drawerTab === 'photo' && (
+              <PhotoQuickControls
+                hasPhoto={Boolean(photoSrc)}
+                photoX={photoX}
+                photoY={photoY}
+                photoScale={photoScale}
+                photoRotation={photoRotation}
+                onUploadFile={handleUploadLocalFile}
+                onRemovePhoto={handleRemovePhoto}
+                onChange={(patch) => {
+                  if (patch.photoX !== undefined) setPhotoX(patch.photoX);
+                  if (patch.photoY !== undefined) setPhotoY(patch.photoY);
+                  if (patch.photoScale !== undefined) setPhotoScale(patch.photoScale);
+                  if (patch.photoRotation !== undefined) setPhotoRotation(patch.photoRotation);
+                }}
+                onResetTransforms={() => {
+                  setPhotoX(0);
+                  setPhotoY(0);
+                  setPhotoScale(1);
+                  setPhotoRotation(0);
+                }}
+                darkSurface
+              />
+            )}
+
+            {drawerTab === 'text' && (
+              <TextQuickControls
+                text={customText}
+                textColor={textColor}
+                fontStyle={fontStyle}
+                textSize={textSize}
+                placement={placement}
+                onChange={(patch) => {
+                  if (patch.text !== undefined) setCustomText(patch.text);
+                  if (patch.textColor !== undefined) setTextColor(patch.textColor);
+                  if (patch.fontStyle !== undefined) setFontStyle(patch.fontStyle);
+                  if (patch.textSize !== undefined) setTextSize(patch.textSize);
+                  if (patch.placement !== undefined) setPlacement(patch.placement);
+                }}
+                darkSurface
+              />
+            )}
           </div>
+        )}
+      </div>
+
+      {/* Bottom Dock */}
+      <div className="relative z-30 px-4 sm:px-6 py-4 border-t border-white/10 bg-[#14110F]/95 backdrop-blur-xl flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setDrawerTab((prev) => (prev === 'color' ? 'none' : 'color'))}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+              drawerTab === 'color'
+                ? 'copper-btn border-transparent'
+                : 'bg-[#1E1916] border-white/15 text-white hover:border-[#CE8966]'
+            }`}
+          >
+            <Palette className="w-4 h-4" />
+            <span>Color</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDrawerTab((prev) => (prev === 'photo' ? 'none' : 'photo'))}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+              drawerTab === 'photo'
+                ? 'copper-btn border-transparent'
+                : 'bg-[#1E1916] border-white/15 text-white hover:border-[#CE8966]'
+            }`}
+          >
+            <ImageIcon className="w-4 h-4" />
+            <span>{photoSrc ? 'Photo ✓' : 'Photo'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDrawerTab((prev) => (prev === 'text' ? 'none' : 'text'))}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+              drawerTab === 'text'
+                ? 'copper-btn border-transparent'
+                : 'bg-[#1E1916] border-white/15 text-white hover:border-[#CE8966]'
+            }`}
+          >
+            <Type className="w-4 h-4" />
+            <span>{customText.trim() ? 'Text ✓' : 'Text'}</span>
+          </button>
         </div>
 
         <button
           type="button"
           onClick={handleSaveToCloud}
           disabled={isSaving}
-          className="px-6 py-3 copper-btn rounded-full text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-60"
+          className="px-5 py-2.5 copper-btn rounded-full text-xs font-bold flex items-center gap-2 shadow-lg disabled:opacity-65 ml-auto"
         >
           {isSaving ? (
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -472,7 +522,7 @@ const StudioViewport: React.FC<StudioViewportProps> = ({
           ) : (
             <Save className="w-4 h-4" />
           )}
-          <span>{savedNotice ? 'Saved' : 'Save Design'}</span>
+          <span>{uploadStatus || (savedNotice ? 'Saved' : 'Save Design')}</span>
         </button>
       </div>
     </div>
@@ -494,12 +544,9 @@ export const DesignerStudio: React.FC<DesignerStudioProps> = ({
   categories = STUDIO_CATEGORIES,
   onNotify,
 }) => {
-  const [selectedConfig, setSelectedConfig] = useState<{
-    category: string;
-    keychainShape?: string;
-    baseColor?: string;
-    customText?: string;
-  } | null>(initialCategory ? { category: initialCategory } : null);
+  const [selectedConfig, setSelectedConfig] = useState<StudioInitialConfig | null>(
+    initialCategory ? { category: initialCategory } : null
+  );
 
   useEffect(() => {
     if (initialCategory) {
@@ -530,7 +577,7 @@ export const DesignerStudio: React.FC<DesignerStudioProps> = ({
               </div>
               <div>
                 <h1 className="text-xl font-black tracking-tight text-white">3D Studio</h1>
-                <p className="text-xs text-white/60">Select a product to customize in 3D</p>
+                <p className="text-xs text-white/60">Instant local 2D/3D customizer · Zero upload until save</p>
               </div>
             </div>
 
@@ -566,18 +613,36 @@ export const DesignerStudio: React.FC<DesignerStudioProps> = ({
                             keychainShape: d.keychainShape,
                             baseColor: d.baseColor,
                             customText: d.customText,
+                            textColor: d.textColor,
+                            fontStyle: d.fontStyle,
+                            textSize: d.textSize,
+                            placement: d.placement,
+                            photoX: d.photoX,
+                            photoY: d.photoY,
+                            photoScale: d.photoScale,
+                            photoRotation: d.photoRotation,
+                            sourcePhotoUrl: d.sourcePhotoUrl,
                           })
                         }
                         className="flex items-center gap-3 text-left flex-1 min-w-0"
                       >
-                        <span
-                          className="w-8 h-8 rounded-xl border border-white/20 shrink-0"
-                          style={{ backgroundColor: d.baseColor }}
-                        />
+                        {d.designImageUrl ? (
+                          <img
+                            src={d.designImageUrl}
+                            alt={d.category}
+                            className="w-10 h-10 rounded-xl object-cover border border-white/20 shrink-0"
+                          />
+                        ) : (
+                          <span
+                            className="w-10 h-10 rounded-xl border border-white/20 shrink-0"
+                            style={{ backgroundColor: d.baseColor }}
+                          />
+                        )}
                         <div className="min-w-0">
                           <p className="text-sm font-bold text-white truncate">{d.category}</p>
                           <p className="text-xs text-white/55 truncate">
                             {d.customText ? `“${d.customText}”` : 'Custom finish'}
+                            {d.placement ? ` · ${d.placement}` : ''}
                           </p>
                         </div>
                       </button>
@@ -627,10 +692,7 @@ export const DesignerStudio: React.FC<DesignerStudioProps> = ({
   return (
     <div className={studioThemeClass}>
       <StudioViewport
-        category={selectedConfig.category}
-        initialShape={selectedConfig.keychainShape}
-        initialColor={selectedConfig.baseColor}
-        initialText={selectedConfig.customText}
+        config={selectedConfig}
         userId={userId}
         onBack={() => setSelectedConfig(null)}
         onNotify={onNotify}

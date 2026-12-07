@@ -16,7 +16,6 @@ import {
   X,
   ChevronDown,
   ChevronRight,
-  Sliders,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Shop } from './components/Shop';
@@ -47,7 +46,6 @@ import {
 } from 'firebase/auth';
 import {
   testFirestoreConnection,
-  checkIsAdminUser,
   subscribeToAppConfig,
   subscribeToCatalogProducts,
   subscribeToUserDocument,
@@ -57,6 +55,8 @@ import {
   createUserOrder,
   CompletedProfileData,
 } from './lib/firestore';
+import { exportDesignCanvasBlob } from './utils/designCanvas';
+import { uploadDesignImage } from './utils/uploadImage';
 
 type Tab = 'home' | 'search' | 'shop' | 'studio' | 'cart' | 'profile';
 
@@ -112,7 +112,6 @@ export default function App() {
   const [savedPayments, setSavedPayments] = useState<string[]>([]);
 
   const [user, setUser] = useState<AppUser | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersCount, setOrdersCount] = useState(0);
   const [savedDesigns, setSavedDesigns] = useState<StudioDesign[]>([]);
@@ -128,6 +127,8 @@ export default function App() {
   const [useRds, setUseRds] = useState(true);
   const [headerAvatarError, setHeaderAvatarError] = useState(false);
   const [authResolved, setAuthResolved] = useState(false);
+  const [checkoutStatus, setCheckoutStatus] = useState<string | null>(null);
+  const [checkoutError, setCheckoutError] = useState<string | null>(null);
 
   const firestoreHydratedUidRef = useRef<string | null>(null);
   const skipNextCartSyncRef = useRef(false);
@@ -257,7 +258,6 @@ export default function App() {
         firestoreHydratedUidRef.current = null;
         setIncompleteGoogleUser(null);
         setCheckingProfile(false);
-        setIsAdmin(false);
         setUser(null);
         setShowOnboarding(false);
         setDefaultAddress(null);
@@ -266,15 +266,14 @@ export default function App() {
         setOrders([]);
         setOrdersCount(0);
         setSavedDesigns([]);
+        setSavedPayments([]);
+        setSearchHistory([]);
         setAuthResolved(true);
         return;
       }
 
       const isGoogleUser = fbUser.providerData.some((p) => p.providerId === 'google.com');
       setCheckingProfile(true);
-
-      const adminFlag = await checkIsAdminUser(fbUser);
-      setIsAdmin(adminFlag);
 
       let resolvedInitialDoc = false;
 
@@ -349,11 +348,18 @@ export default function App() {
               }
             }
           } else if (mapped && !isGoogleUser && !resolvedInitialDoc) {
+            let storedLang: string | undefined;
+            try {
+              storedLang = localStorage.getItem('mr_customizer_language') || undefined;
+            } catch {
+              storedLang = undefined;
+            }
             void saveUserDocument(fbUser.uid, {
               fullName: mapped.fullName,
               email: mapped.email ?? null,
               phone: mapped.phone ?? null,
               coins: welcomeRdsRef.current,
+              language: storedLang,
               onboarded: true,
             }).catch(() => {});
           }
@@ -581,6 +587,9 @@ export default function App() {
   const finalPayableTotal = Math.max(0, grossOrderTotal - rdsApplied);
 
   const handleCheckout = async () => {
+    if (checkoutStatus) return;
+    setCheckoutError(null);
+
     if (!appConfig.enableOrders) {
       notify('Order checkout is temporarily paused by store settings.');
       return;
@@ -590,25 +599,94 @@ export default function App() {
       setActiveTab('profile');
       return;
     }
+    const resolvedDeliveryLocation =
+      defaultAddress?.formattedAddress || userLocation || user.location || '';
+    if (!resolvedDeliveryLocation.trim()) {
+      notify('Please select your delivery address first.');
+      setShowLocationModal(true);
+      return;
+    }
+
     const currentCart = [...cart];
-    const subtotalAmount = currentCart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0);
-    const feeAmount =
-      appConfig.deliveryFee > 0 &&
-      !(appConfig.freeDeliveryAbove > 0 && subtotalAmount >= appConfig.freeDeliveryAbove)
-        ? appConfig.deliveryFee
-        : 0;
-    const gross = subtotalAmount + feeAmount;
-    const rdsToRedeem =
-      appConfig.enableRds && useRds
-        ? Math.min(Math.max(0, Math.floor(user.coins ?? 0)), gross)
-        : 0;
+    const hasCustomUploadsNeeded = currentCart.some((item) => {
+      const c = item.customization;
+      return (
+        !c.designImageUrl &&
+        Boolean(c.isModified || c.overlayImage || c.sourcePhotoFile || c.sourcePhotoUrl || c.text?.trim())
+      );
+    });
+
+    const preparedCart: CartItem[] = [...currentCart];
 
     try {
+      if (hasCustomUploadsNeeded) {
+        setCheckoutStatus('Uploading design...');
+        for (let i = 0; i < preparedCart.length; i++) {
+          const item = preparedCart[i];
+          const c = item.customization;
+          const isCustomized = Boolean(
+            c.isModified || c.overlayImage || c.sourcePhotoFile || c.sourcePhotoUrl || c.text?.trim()
+          );
+          if (!isCustomized) continue;
+
+          let nextSourcePhotoUrl = c.sourcePhotoUrl;
+          if (c.sourcePhotoFile && !nextSourcePhotoUrl) {
+            nextSourcePhotoUrl = await uploadDesignImage(c.sourcePhotoFile, 'sources');
+          }
+
+          let nextDesignImageUrl = c.designImageUrl;
+          if (!nextDesignImageUrl) {
+            const compositedBlob = await exportDesignCanvasBlob(
+              {
+                category: item.category,
+                baseColor: c.color,
+                photoSrc: nextSourcePhotoUrl || c.overlayImage || null,
+                productImageSrc: item.image_url || item.image || null,
+                photoX: c.photoX ?? 0,
+                photoY: c.photoY ?? 0,
+                photoScale: c.photoScale ?? 1,
+                photoRotation: c.photoRotation ?? 0,
+                text: c.text || '',
+                textColor: c.textColor || '#AD603D',
+                fontStyle: c.fontStyle || 'sans',
+                textSize: c.textSize ?? 64,
+                placement: c.placement || 'center',
+              },
+              0.84
+            );
+            nextDesignImageUrl = await uploadDesignImage(compositedBlob, 'designs');
+          }
+
+          preparedCart[i] = {
+            ...item,
+            customization: {
+              ...c,
+              sourcePhotoUrl: nextSourcePhotoUrl,
+              designImageUrl: nextDesignImageUrl,
+            },
+          };
+        }
+      }
+
+      setCheckoutStatus('Submitting order...');
+
+      const subtotalAmount = preparedCart.reduce((acc, curr) => acc + curr.price * curr.quantity, 0);
+      const feeAmount =
+        appConfig.deliveryFee > 0 &&
+        !(appConfig.freeDeliveryAbove > 0 && subtotalAmount >= appConfig.freeDeliveryAbove)
+          ? appConfig.deliveryFee
+          : 0;
+      const gross = subtotalAmount + feeAmount;
+      const rdsToRedeem =
+        appConfig.enableRds && useRds
+          ? Math.min(Math.max(0, Math.floor(user.coins ?? 0)), gross)
+          : 0;
+
       const orderResult = await createUserOrder(
         user.id,
-        currentCart,
+        preparedCart,
         subtotalAmount,
-        defaultAddress?.formattedAddress || userLocation || user.location,
+        resolvedDeliveryLocation,
         rdsToRedeem,
         feeAmount
       );
@@ -617,19 +695,48 @@ export default function App() {
         const nextRds = orderResult.remainingRds;
         setUser((prev) => (prev ? { ...prev, coins: nextRds } : prev));
       }
+
+      currentCart.forEach((item) => {
+        if (item.customization.overlayImage?.startsWith('blob:')) {
+          URL.revokeObjectURL(item.customization.overlayImage);
+        }
+      });
+
       skipNextCartSyncRef.current = true;
       setCart([]);
+      setCheckoutError(null);
       notify(
         orderResult?.order.rdsUsed && orderResult.order.rdsUsed > 0
-          ? `Order saved to Firebase! ${orderResult.order.rdsUsed} RDs redeemed.`
-          : 'Order placed & synced to Firebase!'
+          ? `Order awaiting dealer! ${orderResult.order.rdsUsed} RDs redeemed.`
+          : 'Order submitted & awaiting dealer confirmation!'
       );
-    } catch {
-      notify('Could not save order to Firebase. Please check your connection or address.');
+    } catch (err) {
+      // Preserve partial CDN URLs while keeping every local edit & blob URL safe for retry
+      setCart(preparedCart);
+      const message =
+        err instanceof Error
+          ? err.message
+          : 'Upload or checkout failed. Your local edits are safe — please retry.';
+      setCheckoutError(message);
+      notify('Could not submit order — your local edits are preserved.');
+    } finally {
+      setCheckoutStatus(null);
     }
   };
 
   const handleLogout = async () => {
+    skipNextCartSyncRef.current = true;
+    setCart([]);
+    setWishlist([]);
+    setSavedPayments([]);
+    setSearchHistory([]);
+    try {
+      localStorage.removeItem('mr_customizer_wishlist');
+      localStorage.removeItem('mr_customizer_payments');
+      localStorage.removeItem('mr_customizer_search_history');
+    } catch {
+      // Ignore storage error
+    }
     try {
       await firebaseSignOut(auth);
     } catch {
@@ -729,11 +836,28 @@ export default function App() {
     );
 
     setCart((prev) => {
-      const existingItemIdx = prev.findIndex(
-        (item) =>
-          item.id === product.id &&
-          JSON.stringify(item.customization) === JSON.stringify(normalizedCustomization)
-      );
+      const existingItemIdx = prev.findIndex((item) => {
+        if (item.id !== product.id) return false;
+        const a = item.customization;
+        const b = normalizedCustomization;
+        return (
+          a.color === b.color &&
+          (a.designImageUrl || '') === (b.designImageUrl || '') &&
+          (a.overlayImage || '') === (b.overlayImage || '') &&
+          (a.cloneCount || 1) === (b.cloneCount || 1) &&
+          (a.backgroundStyle || '') === (b.backgroundStyle || '') &&
+          (a.text || '') === (b.text || '') &&
+          (a.textColor || '') === (b.textColor || '') &&
+          (a.fontStyle || '') === (b.fontStyle || '') &&
+          (a.textSize || 64) === (b.textSize || 64) &&
+          (a.textAlign || 'center') === (b.textAlign || 'center') &&
+          (a.placement || 'center') === (b.placement || 'center') &&
+          (a.photoX || 0) === (b.photoX || 0) &&
+          (a.photoY || 0) === (b.photoY || 0) &&
+          (a.photoScale || 1) === (b.photoScale || 1) &&
+          (a.photoRotation || 0) === (b.photoRotation || 0)
+        );
+      });
 
       if (existingItemIdx > -1) {
         const newCart = [...prev];
@@ -995,7 +1119,7 @@ export default function App() {
               transition={{ duration: 0.22 }}
               className="p-5 pt-4 space-y-6"
             >
-              {appConfig.maintenanceMode && !isAdmin ? (
+              {appConfig.maintenanceMode ? (
                 <div className="rounded-3xl bg-bg-secondary border border-border-main p-8 text-center space-y-3 mt-6">
                   <h2 className="text-xl font-black text-text-main">Studio Maintenance</h2>
                   <p className="text-sm text-text-muted leading-relaxed">
@@ -1203,10 +1327,18 @@ export default function App() {
                             className="w-44 shrink-0 text-left rounded-2xl bg-bg-secondary border border-border-main hover:border-accent-primary/50 p-3.5 space-y-2 transition-colors"
                           >
                             <div className="flex items-center justify-between">
-                              <span
-                                className="w-5 h-5 rounded-full border border-border-main"
-                                style={{ backgroundColor: design.baseColor }}
-                              />
+                              {design.designImageUrl ? (
+                                <img
+                                  src={design.designImageUrl}
+                                  alt={design.category}
+                                  className="w-8 h-8 rounded-lg object-cover border border-border-main"
+                                />
+                              ) : (
+                                <span
+                                  className="w-5 h-5 rounded-full border border-border-main"
+                                  style={{ backgroundColor: design.baseColor }}
+                                />
+                              )}
                               <ChevronRight className="w-3.5 h-3.5 text-text-muted" />
                             </div>
                             <div>
@@ -1238,22 +1370,6 @@ export default function App() {
                       <p className="text-[11px] text-text-muted mt-0.5">Full redemption</p>
                     </div>
                   </section>
-
-                  {isAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab('profile')}
-                      className="w-full rounded-2xl bg-bg-secondary border border-accent-primary/30 hover:border-accent-primary p-3.5 flex items-center justify-between text-left transition-colors"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <Sliders className="w-4 h-4 text-accent-primary" />
-                        <span className="text-xs font-bold text-text-main">
-                          Admin: Manage Catalog &amp; Settings in Firebase Control Center
-                        </span>
-                      </div>
-                      <ChevronRight className="w-4 h-4 text-text-muted shrink-0" />
-                    </button>
-                  )}
                 </>
               )}
             </motion.div>
@@ -1373,15 +1489,23 @@ export default function App() {
                             idx
                           )
                         }
-                        className="w-20 h-20 rounded-xl overflow-hidden flex-shrink-0 bg-bg-primary cursor-pointer"
+                        className="w-20 h-20 rounded-xl overflow-hidden flex-shrink-0 bg-bg-primary cursor-pointer relative"
                       >
-                        <ProductVisual
-                          image={item.image}
-                          imageUrl={item.image_url}
-                          name={item.name}
-                          category={item.category}
-                          color={item.customization.color}
-                        />
+                        {item.customization.designImageUrl || item.customization.overlayImage ? (
+                          <img
+                            src={item.customization.designImageUrl || item.customization.overlayImage}
+                            alt={item.name}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <ProductVisual
+                            image={item.image}
+                            imageUrl={item.image_url}
+                            name={item.name}
+                            category={item.category}
+                            color={item.customization.color}
+                          />
+                        )}
                       </div>
                       <div className="flex-1 min-w-0">
                         <h4 className="font-bold text-sm truncate text-text-main">{item.name}</h4>
@@ -1397,7 +1521,15 @@ export default function App() {
                                 : 'text-text-muted'
                             }`}
                           >
-                            {item.customization.isModified ? 'Modified' : 'As Printed'}
+                            {item.customization.isModified
+                              ? `Customized${
+                                  item.customization.cloneCount && item.customization.cloneCount > 1
+                                    ? ` · ${item.customization.cloneCount} Clones`
+                                    : item.customization.placement
+                                    ? ` · ${item.customization.placement}`
+                                    : ''
+                                }`
+                              : 'As Printed'}
                           </span>
                           <button
                             type="button"
@@ -1410,7 +1542,7 @@ export default function App() {
                         </div>
                         {item.customization.text && (
                           <p className="text-[11px] text-text-muted truncate mt-0.5">
-                            Note: &ldquo;{item.customization.text}&rdquo;
+                            Text: &ldquo;{item.customization.text}&rdquo;
                           </p>
                         )}
                         <p className="text-text-main font-black mt-1.5 text-base tabular-nums">
@@ -1528,12 +1660,20 @@ export default function App() {
                       </div>
                     </div>
 
+                    {checkoutError && (
+                      <div className="rounded-2xl bg-red-500/10 border border-red-500/35 px-4 py-3 text-xs text-red-600 dark:text-red-300 font-semibold">
+                        {checkoutError}
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       onClick={handleCheckout}
-                      className="w-full btn-primary py-4 text-xs font-bold uppercase tracking-wider"
+                      disabled={Boolean(checkoutStatus)}
+                      className="w-full btn-primary py-4 text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 disabled:opacity-65"
                     >
-                      Checkout Now
+                      {checkoutStatus && <Loader2 className="w-4 h-4 animate-spin" />}
+                      <span>{checkoutStatus || 'Proceed to Checkout / Pay Now'}</span>
                     </button>
                   </div>
                 </div>
@@ -1644,9 +1784,7 @@ export default function App() {
             >
               <ProfileAccount
                 user={user}
-                isAdmin={isAdmin}
                 appConfig={appConfig}
-                products={products}
                 showOnboarding={showOnboarding}
                 ordersCount={ordersCount}
                 orders={orders}

@@ -26,14 +26,12 @@ import {
   Settings,
   Sun,
   Moon,
-  Sliders,
   Loader2,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { Auth } from './Auth';
 import { Onboarding } from './Onboarding';
-import { FirebaseAdminPanel } from './FirebaseAdminPanel';
-import { AppConfig, Order, Product, SavedAddress } from '../types';
+import { AppConfig, Order, SavedAddress } from '../types';
 import { auth } from '../firebase';
 import { redeemGiftCardCode, saveUserDocument } from '../lib/firestore';
 
@@ -51,9 +49,7 @@ export interface ProfileUser {
 
 interface ProfileAccountProps {
   user: ProfileUser | null;
-  isAdmin?: boolean;
   appConfig: AppConfig;
-  products: Product[];
   showOnboarding: boolean;
   ordersCount: number;
   orders?: Order[];
@@ -83,8 +79,7 @@ type AccountSection =
   | 'help'
   | 'giftcards'
   | 'settings'
-  | 'about'
-  | 'admin';
+  | 'about';
 
 const AtelierBlueprintArt: React.FC = () => (
   <svg
@@ -104,9 +99,7 @@ const AtelierBlueprintArt: React.FC = () => (
 
 export const ProfileAccount: React.FC<ProfileAccountProps> = ({
   user,
-  isAdmin = false,
   appConfig,
-  products,
   showOnboarding,
   ordersCount,
   orders = [],
@@ -260,7 +253,6 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       giftcards: 'Gift Cards',
       settings: 'Settings',
       about: 'About us',
-      admin: 'Firebase Control Center',
     };
 
     return (
@@ -278,14 +270,6 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
             {sectionTitles[activeSection]}
           </h1>
         </div>
-
-        {activeSection === 'admin' && isAdmin && (
-          <FirebaseAdminPanel
-            appConfig={appConfig}
-            products={products}
-            onNotify={onNotify}
-          />
-        )}
 
         {activeSection === 'orders' && (
           <div className="space-y-4">
@@ -306,19 +290,39 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                 {orders.map((order) => (
                   <div
                     key={order.id}
-                    className="rounded-2xl bg-bg-secondary border border-border-main/40 p-4 space-y-2 shadow-xs"
+                    className="rounded-2xl bg-bg-secondary border border-border-main/40 p-4 space-y-2.5 shadow-xs"
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-bold uppercase tracking-wider text-accent-border">
-                        Order #{order.id.slice(0, 8).toUpperCase()}
-                      </span>
-                      <span className="text-xs font-bold uppercase text-accent-primary">
-                        {order.status}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        {order.designImageUrl && (
+                          <img
+                            src={order.designImageUrl}
+                            alt="Custom design preview"
+                            className="w-11 h-11 rounded-xl object-cover border border-border-main shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <span className="block text-xs font-bold uppercase tracking-wider text-accent-border">
+                            Order #{order.id.slice(0, 8).toUpperCase()}
+                          </span>
+                          <p className="text-xs text-text-muted truncate">
+                            {order.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-bold uppercase text-accent-primary shrink-0">
+                        {order.status.replace(/_/g, ' ')}
                       </span>
                     </div>
-                    <p className="text-xs text-text-muted">
-                      {order.items.map((item) => `${item.name} × ${item.quantity}`).join(', ')}
-                    </p>
+                    {order.acceptDeadline && order.status === 'awaiting_dealer' && (
+                      <p className="text-[11px] text-text-muted tabular-nums">
+                        Dealer response window until{' '}
+                        {new Date(order.acceptDeadline).toLocaleTimeString([], {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })}
+                      </p>
+                    )}
                     <div className="flex items-center justify-between pt-1 border-t border-border-main/30 text-xs">
                       <span className="text-text-muted tabular-nums">
                         {new Date(order.createdAt).toLocaleDateString()}
@@ -625,16 +629,6 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
       icon: Settings,
     },
     { id: 'about', label: 'About us', icon: Info },
-    ...(isAdmin
-      ? [
-          {
-            id: 'admin' as const,
-            label: 'Firebase Control Center',
-            subtitle: 'Manage products, app settings, gift cards & orders',
-            icon: Sliders,
-          },
-        ]
-      : []),
   ];
 
   return (
@@ -757,7 +751,7 @@ export const ProfileAccount: React.FC<ProfileAccountProps> = ({
                   ) : (
                     <div className="min-w-0">
                       <span className="block text-[10px] font-bold uppercase tracking-wider text-[#7A3B21]">
-                        {isAdmin ? 'Admin · Verified Account' : 'Active Member'}
+                        Active Member
                       </span>
                       <h2 className="text-xl font-black text-[#231F1C] truncate">
                         {user.fullName || 'Studio Member'}

@@ -47,9 +47,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   });
 
   useEffect(() => {
-    if (initialCategory) {
-      setActiveCategory(initialCategory);
-    }
+    setActiveCategory(initialCategory ?? null);
   }, [initialCategory]);
 
   useEffect(() => {

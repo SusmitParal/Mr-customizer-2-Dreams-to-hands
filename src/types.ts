@@ -11,11 +11,29 @@ export interface Product {
   active?: boolean;
 }
 
+export type FontStyleKey = 'sans' | 'serif' | 'mono' | 'display' | 'script';
+export type DesignPlacement = 'front' | 'center' | 'back';
+export type TextAlignment = 'left' | 'center' | 'right';
+
 export interface Customization {
   color: string;
   overlayImage?: string;
+  sourcePhotoFile?: File | Blob;
+  sourcePhotoUrl?: string;
+  designImageUrl?: string;
+  photoX?: number;
+  photoY?: number;
+  photoScale?: number;
+  photoRotation?: number;
   text?: string;
   textColor?: string;
+  fontStyle?: FontStyleKey;
+  textSize?: number;
+  textAlign?: TextAlignment;
+  placement?: DesignPlacement;
+  imageCount?: 1 | 2 | 3;
+  cloneCount?: 1 | 2 | 3;
+  backgroundStyle?: string;
   isModified?: boolean;
 }
 
@@ -32,7 +50,10 @@ export interface Order {
   subtotal?: number;
   rdsUsed?: number;
   deliveryLocation?: string;
-  status: 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
+  designImageUrl?: string;
+  sourcePhotoUrl?: string;
+  acceptDeadline?: string;
+  status: 'awaiting_dealer' | 'pending' | 'processing' | 'shipped' | 'delivered' | 'cancelled';
   createdAt: string;
 }
 
@@ -59,6 +80,16 @@ export interface StudioDesign {
   keychainShape?: string;
   baseColor: string;
   customText?: string;
+  textColor?: string;
+  fontStyle?: FontStyleKey;
+  textSize?: number;
+  placement?: DesignPlacement;
+  photoX?: number;
+  photoY?: number;
+  photoScale?: number;
+  photoRotation?: number;
+  designImageUrl?: string;
+  sourcePhotoUrl?: string;
   createdAt: string;
   updatedAt: string;
 }

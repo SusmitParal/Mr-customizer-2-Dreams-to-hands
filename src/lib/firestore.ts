@@ -5,23 +5,23 @@ import {
   setDoc,
   addDoc,
   deleteDoc,
-  updateDoc,
   getDocs,
   onSnapshot,
   collection,
-  collectionGroup,
   query,
   orderBy,
   limit,
   serverTimestamp,
   runTransaction,
+  Timestamp,
 } from 'firebase/firestore';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { auth, db } from '../firebase';
 import {
   AppConfig,
   CartItem,
-  GiftCard,
+  DesignPlacement,
+  FontStyleKey,
   Order,
   Product,
   SavedAddress,
@@ -126,25 +126,6 @@ export interface FirestoreUserDoc {
   cart?: CartItem[];
 }
 
-export const ADMIN_EMAILS = ['nabamitaparal1234@gmail.com', 'mrcustomizerapp@gmail.com'];
-
-export async function checkIsAdminUser(fbUser: FirebaseUser | null): Promise<boolean> {
-  if (!fbUser) return false;
-  if (
-    fbUser.emailVerified &&
-    fbUser.email &&
-    ADMIN_EMAILS.includes(fbUser.email.toLowerCase())
-  ) {
-    return true;
-  }
-  try {
-    const snap = await getDoc(doc(db, 'admins', fbUser.uid));
-    return snap.exists();
-  } catch {
-    return false;
-  }
-}
-
 export const sanitizeAddressForFirestore = (addr: SavedAddress): SavedAddress => {
   const safeLabel = addr.label === 'Work' || addr.label === 'Other' ? addr.label : 'Home';
   const rawLat = Number(addr.lat);
@@ -176,27 +157,77 @@ export const sanitizeAddressForFirestore = (addr: SavedAddress): SavedAddress =>
   };
 };
 
+const isRemoteHttpUrl = (val?: string) =>
+  typeof val === 'string' && /^https?:\/\//i.test(val.trim());
+
+const toIsoTimestamp = (val: unknown): string | undefined => {
+  if (val && typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof val === 'string' && val.trim()) return val;
+  return undefined;
+};
+
 const sanitizeCartForFirestore = (cart: CartItem[]) =>
-  cart.slice(0, 50).map((item) => ({
-    id: String(item.id).slice(0, 128),
-    name: String(item.name).slice(0, 140),
-    description: String(item.description || '').slice(0, 1000),
-    price: Number(item.price) || 0,
-    image: String(item.image || '').slice(0, 1000),
-    category: String(item.category || '').slice(0, 80),
-    colors: Array.isArray(item.colors) ? item.colors.slice(0, 20) : [],
-    stock: Number(item.stock) || 0,
-    quantity: Math.max(1, Math.min(999, Math.floor(Number(item.quantity) || 1))),
-    customization: {
-      color: String(item.customization?.color || '#000000').slice(0, 32),
-      ...(item.customization?.text ? { text: item.customization.text.slice(0, 200) } : {}),
-      ...(item.customization?.textColor
-        ? { textColor: String(item.customization.textColor).slice(0, 32) }
-        : {}),
-      isModified: Boolean(item.customization?.isModified),
-      hasArtwork: Boolean(item.customization?.overlayImage),
-    },
-  }));
+  cart.slice(0, 50).map((item) => {
+    const c = item.customization;
+    const designUrl = isRemoteHttpUrl(c?.designImageUrl)
+      ? c!.designImageUrl!.trim().slice(0, 1000)
+      : undefined;
+    const sourceUrl = isRemoteHttpUrl(c?.sourcePhotoUrl)
+      ? c!.sourcePhotoUrl!.trim().slice(0, 1000)
+      : isRemoteHttpUrl(c?.overlayImage)
+      ? c!.overlayImage!.trim().slice(0, 1000)
+      : undefined;
+
+    return {
+      id: String(item.id).slice(0, 128),
+      name: String(item.name).slice(0, 140),
+      description: String(item.description || '').slice(0, 1000),
+      price: Number(item.price) || 0,
+      image: String(item.image || '').slice(0, 1000),
+      category: String(item.category || '').slice(0, 80),
+      colors: Array.isArray(item.colors) ? item.colors.slice(0, 20) : [],
+      stock: Number(item.stock) || 0,
+      quantity: Math.max(1, Math.min(999, Math.floor(Number(item.quantity) || 1))),
+      customization: {
+        color: String(c?.color || '#000000').slice(0, 32),
+        ...(c?.text ? { text: c.text.slice(0, 200) } : {}),
+        ...(c?.textColor ? { textColor: String(c.textColor).slice(0, 32) } : {}),
+        ...(c?.fontStyle ? { fontStyle: c.fontStyle } : {}),
+        ...(typeof c?.textSize === 'number' && Number.isFinite(c.textSize)
+          ? { textSize: Math.max(12, Math.min(240, Math.round(c.textSize))) }
+          : {}),
+        ...(c?.textAlign === 'left' || c?.textAlign === 'center' || c?.textAlign === 'right'
+          ? { textAlign: c.textAlign }
+          : {}),
+        ...(c?.placement ? { placement: c.placement } : {}),
+        ...(c?.imageCount === 1 || c?.imageCount === 2 || c?.imageCount === 3
+          ? { imageCount: c.imageCount }
+          : {}),
+        ...(c?.cloneCount === 1 || c?.cloneCount === 2 || c?.cloneCount === 3
+          ? { cloneCount: c.cloneCount }
+          : {}),
+        ...(c?.backgroundStyle ? { backgroundStyle: String(c.backgroundStyle).slice(0, 64) } : {}),
+        ...(typeof c?.photoX === 'number' && Number.isFinite(c.photoX)
+          ? { photoX: Math.max(-1, Math.min(1, Number(c.photoX.toFixed(3)))) }
+          : {}),
+        ...(typeof c?.photoY === 'number' && Number.isFinite(c.photoY)
+          ? { photoY: Math.max(-1, Math.min(1, Number(c.photoY.toFixed(3)))) }
+          : {}),
+        ...(typeof c?.photoScale === 'number' && Number.isFinite(c.photoScale)
+          ? { photoScale: Math.max(0.1, Math.min(4, Number(c.photoScale.toFixed(3)))) }
+          : {}),
+        ...(typeof c?.photoRotation === 'number' && Number.isFinite(c.photoRotation)
+          ? { photoRotation: Math.max(-360, Math.min(360, Math.round(c.photoRotation))) }
+          : {}),
+        ...(designUrl ? { designImageUrl: designUrl } : {}),
+        ...(sourceUrl ? { sourcePhotoUrl: sourceUrl } : {}),
+        isModified: Boolean(c?.isModified),
+        hasArtwork: Boolean(c?.overlayImage || c?.sourcePhotoFile || sourceUrl || designUrl),
+      },
+    };
+  });
 
 export function subscribeToAppConfig(
   onData: (config: AppConfig) => void,
@@ -309,13 +340,7 @@ export function subscribeToUserOrders(
     (snap) => {
       const mapped = snap.docs.map((d) => {
         const data = d.data();
-        const createdRaw = data.createdAt;
-        const createdAt =
-          createdRaw && typeof createdRaw.toDate === 'function'
-            ? createdRaw.toDate().toISOString()
-            : typeof createdRaw === 'string'
-            ? createdRaw
-            : new Date().toISOString();
+        const createdAt = toIsoTimestamp(data.createdAt) || new Date().toISOString();
         return {
           id: d.id,
           userId: typeof data.userId === 'string' ? data.userId : uid,
@@ -325,7 +350,12 @@ export function subscribeToUserOrders(
           rdsUsed: typeof data.rdsUsed === 'number' ? data.rdsUsed : undefined,
           deliveryLocation:
             typeof data.deliveryLocation === 'string' ? data.deliveryLocation : undefined,
-          status: (data.status || 'pending') as Order['status'],
+          designImageUrl:
+            typeof data.designImageUrl === 'string' ? data.designImageUrl : undefined,
+          sourcePhotoUrl:
+            typeof data.sourcePhotoUrl === 'string' ? data.sourcePhotoUrl : undefined,
+          acceptDeadline: toIsoTimestamp(data.acceptDeadline),
+          status: (data.status || 'awaiting_dealer') as Order['status'],
           createdAt,
         };
       });
@@ -351,12 +381,7 @@ export function subscribeToUserDesigns(
     (snap) => {
       const mapped = snap.docs.map((d) => {
         const data = d.data();
-        const toIso = (val: any) =>
-          val && typeof val.toDate === 'function'
-            ? val.toDate().toISOString()
-            : typeof val === 'string'
-            ? val
-            : new Date().toISOString();
+        const toIso = (val: unknown) => toIsoTimestamp(val) || new Date().toISOString();
         return {
           id: d.id,
           userId: String(data.userId || uid),
@@ -364,6 +389,19 @@ export function subscribeToUserDesigns(
           keychainShape: typeof data.keychainShape === 'string' ? data.keychainShape : undefined,
           baseColor: String(data.baseColor || '#FFFFFF'),
           customText: typeof data.customText === 'string' ? data.customText : undefined,
+          textColor: typeof data.textColor === 'string' ? data.textColor : undefined,
+          fontStyle: typeof data.fontStyle === 'string' ? (data.fontStyle as FontStyleKey) : undefined,
+          textSize: typeof data.textSize === 'number' ? data.textSize : undefined,
+          placement:
+            typeof data.placement === 'string' ? (data.placement as DesignPlacement) : undefined,
+          photoX: typeof data.photoX === 'number' ? data.photoX : undefined,
+          photoY: typeof data.photoY === 'number' ? data.photoY : undefined,
+          photoScale: typeof data.photoScale === 'number' ? data.photoScale : undefined,
+          photoRotation: typeof data.photoRotation === 'number' ? data.photoRotation : undefined,
+          designImageUrl:
+            typeof data.designImageUrl === 'string' ? data.designImageUrl : undefined,
+          sourcePhotoUrl:
+            typeof data.sourcePhotoUrl === 'string' ? data.sourcePhotoUrl : undefined,
           createdAt: toIso(data.createdAt),
           updatedAt: toIso(data.updatedAt),
         } satisfies StudioDesign;
@@ -449,13 +487,7 @@ export async function loadUserOrders(uid: string): Promise<Order[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => {
       const data = d.data();
-      const createdRaw = data.createdAt;
-      const createdAt =
-        createdRaw && typeof createdRaw.toDate === 'function'
-          ? createdRaw.toDate().toISOString()
-          : typeof createdRaw === 'string'
-          ? createdRaw
-          : new Date().toISOString();
+      const createdAt = toIsoTimestamp(data.createdAt) || new Date().toISOString();
       return {
         id: d.id,
         userId: typeof data.userId === 'string' ? data.userId : uid,
@@ -465,7 +497,12 @@ export async function loadUserOrders(uid: string): Promise<Order[]> {
         rdsUsed: typeof data.rdsUsed === 'number' ? data.rdsUsed : undefined,
         deliveryLocation:
           typeof data.deliveryLocation === 'string' ? data.deliveryLocation : undefined,
-        status: (data.status || 'pending') as Order['status'],
+        designImageUrl:
+          typeof data.designImageUrl === 'string' ? data.designImageUrl : undefined,
+        sourcePhotoUrl:
+          typeof data.sourcePhotoUrl === 'string' ? data.sourcePhotoUrl : undefined,
+        acceptDeadline: toIsoTimestamp(data.acceptDeadline),
+        status: (data.status || 'awaiting_dealer') as Order['status'],
         createdAt,
       };
     });
@@ -498,6 +535,26 @@ export async function createUserOrder(
     const requestedRds = Math.max(0, Math.floor(Number(rdsToUse) || 0));
     const safeLocation = String(deliveryLocation || 'Not specified').slice(0, 300) || 'Not specified';
 
+    const primaryDesignImageUrl = items
+      .map((i) => i.customization?.designImageUrl)
+      .find((u): u is string => isRemoteHttpUrl(u))
+      ?.trim()
+      .slice(0, 1000);
+    const primarySourcePhotoUrl = items
+      .map((i) => i.customization?.sourcePhotoUrl)
+      .find((u): u is string => isRemoteHttpUrl(u))
+      ?.trim()
+      .slice(0, 1000);
+
+    const acceptDeadlineMs = Date.now() + 60 * 60 * 1000;
+    const acceptDeadlineTs = Timestamp.fromMillis(acceptDeadlineMs);
+    const acceptDeadlineIso = new Date(acceptDeadlineMs).toISOString();
+
+    const orderUrls = {
+      ...(primaryDesignImageUrl ? { designImageUrl: primaryDesignImageUrl } : {}),
+      ...(primarySourcePhotoUrl ? { sourcePhotoUrl: primarySourcePhotoUrl } : {}),
+    };
+
     const userRef = doc(db, 'users', uid);
     const orderRef = doc(collection(db, 'users', uid, 'orders'));
 
@@ -518,7 +575,9 @@ export async function createUserOrder(
           subtotal: safeSubtotal,
           rdsUsed: actualRdsUsed,
           deliveryLocation: safeLocation,
-          status: 'pending',
+          ...orderUrls,
+          acceptDeadline: acceptDeadlineTs,
+          status: 'awaiting_dealer',
           createdAt: serverTimestamp(),
         });
 
@@ -542,7 +601,9 @@ export async function createUserOrder(
           subtotal: safeSubtotal,
           rdsUsed: txResult.actualRdsUsed,
           deliveryLocation: safeLocation,
-          status: 'pending',
+          ...orderUrls,
+          acceptDeadline: acceptDeadlineIso,
+          status: 'awaiting_dealer',
           createdAt: new Date().toISOString(),
         },
         remainingRds: txResult.nextRds,
@@ -556,7 +617,9 @@ export async function createUserOrder(
       subtotal: safeSubtotal,
       rdsUsed: 0,
       deliveryLocation: safeLocation,
-      status: 'pending',
+      ...orderUrls,
+      acceptDeadline: acceptDeadlineTs,
+      status: 'awaiting_dealer',
       createdAt: serverTimestamp(),
     });
     await setDoc(userRef, { cart: [], updatedAt: serverTimestamp() }, { merge: true });
@@ -569,7 +632,9 @@ export async function createUserOrder(
         subtotal: safeSubtotal,
         rdsUsed: 0,
         deliveryLocation: safeLocation,
-        status: 'pending',
+        ...orderUrls,
+        acceptDeadline: acceptDeadlineIso,
+        status: 'awaiting_dealer',
         createdAt: new Date().toISOString(),
       },
     };
@@ -585,6 +650,16 @@ export async function saveStudioDesignToFirestore(
     keychainShape?: string;
     baseColor: string;
     customText?: string;
+    textColor?: string;
+    fontStyle?: FontStyleKey;
+    textSize?: number;
+    placement?: DesignPlacement;
+    photoX?: number;
+    photoY?: number;
+    photoScale?: number;
+    photoRotation?: number;
+    designImageUrl?: string;
+    sourcePhotoUrl?: string;
   }
 ): Promise<string> {
   const path = `users/${uid}/designs`;
@@ -601,6 +676,36 @@ export async function saveStudioDesignToFirestore(
     }
     if (design.customText && design.customText.trim()) {
       payload.customText = design.customText.trim().slice(0, 120);
+    }
+    if (design.textColor) {
+      payload.textColor = String(design.textColor).slice(0, 32);
+    }
+    if (design.fontStyle) {
+      payload.fontStyle = design.fontStyle;
+    }
+    if (typeof design.textSize === 'number' && Number.isFinite(design.textSize)) {
+      payload.textSize = Math.max(12, Math.min(240, Math.round(design.textSize)));
+    }
+    if (design.placement) {
+      payload.placement = design.placement;
+    }
+    if (typeof design.photoX === 'number' && Number.isFinite(design.photoX)) {
+      payload.photoX = Math.max(-1, Math.min(1, Number(design.photoX.toFixed(3))));
+    }
+    if (typeof design.photoY === 'number' && Number.isFinite(design.photoY)) {
+      payload.photoY = Math.max(-1, Math.min(1, Number(design.photoY.toFixed(3))));
+    }
+    if (typeof design.photoScale === 'number' && Number.isFinite(design.photoScale)) {
+      payload.photoScale = Math.max(0.1, Math.min(4, Number(design.photoScale.toFixed(3))));
+    }
+    if (typeof design.photoRotation === 'number' && Number.isFinite(design.photoRotation)) {
+      payload.photoRotation = Math.max(-360, Math.min(360, Math.round(design.photoRotation)));
+    }
+    if (isRemoteHttpUrl(design.designImageUrl)) {
+      payload.designImageUrl = design.designImageUrl!.trim().slice(0, 1000);
+    }
+    if (isRemoteHttpUrl(design.sourcePhotoUrl)) {
+      payload.sourcePhotoUrl = design.sourcePhotoUrl!.trim().slice(0, 1000);
     }
     const ref = await addDoc(collection(db, 'users', uid, 'designs'), payload);
     return ref.id;
@@ -766,154 +871,5 @@ export async function completeUserProfileWithPhoneLock(
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
-  }
-}
-
-// ==========================================
-// Admin Controls (Protected by firestore.rules)
-// ==========================================
-
-export async function saveAppConfigToFirestore(config: AppConfig): Promise<void> {
-  const path = 'appConfig/global';
-  try {
-    await setDoc(doc(db, 'appConfig', 'global'), {
-      storeName: config.storeName.trim().slice(0, 80) || 'Mr. Customizer',
-      tagline: config.tagline.trim().slice(0, 140),
-      heroTitle: config.heroTitle.trim().slice(0, 120) || 'Crafted in 3D.',
-      heroSubtitle: config.heroSubtitle.trim().slice(0, 240),
-      announcement: (config.announcement || '').trim().slice(0, 200),
-      enableStudio: Boolean(config.enableStudio),
-      enableRds: Boolean(config.enableRds),
-      enableOrders: Boolean(config.enableOrders),
-      enableGiftCards: Boolean(config.enableGiftCards),
-      welcomeRds: Math.max(0, Math.min(10000, Math.floor(Number(config.welcomeRds) || 0))),
-      deliveryFee: Math.max(0, Math.min(10000, Math.floor(Number(config.deliveryFee) || 0))),
-      freeDeliveryAbove: Math.max(0, Math.min(100000, Math.floor(Number(config.freeDeliveryAbove) || 0))),
-      featuredCategories: (config.featuredCategories || []).slice(0, 50).map((c) => String(c).slice(0, 80)),
-      maintenanceMode: Boolean(config.maintenanceMode),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function saveProductToFirestore(
-  product: Omit<Product, 'id'> & { id?: string }
-): Promise<string> {
-  const safeId =
-    product.id && /^[a-zA-Z0-9_-]+$/.test(product.id)
-      ? product.id.slice(0, 128)
-      : `prod_${Date.now()}`;
-  const path = `products/${safeId}`;
-  try {
-    await setDoc(doc(db, 'products', safeId), {
-      name: product.name.trim().slice(0, 140),
-      description: (product.description || '').trim().slice(0, 1000),
-      price: Math.max(0, Math.min(1000000, Number(product.price) || 0)),
-      image: (product.image || '').trim().slice(0, 1000),
-      category: product.category.trim().slice(0, 80) || 'Custom',
-      colors: Array.isArray(product.colors) && product.colors.length > 0
-        ? product.colors.slice(0, 20)
-        : ['#231F1C', '#FFFFFF', '#AD603D'],
-      stock: Math.max(0, Math.min(100000, Math.floor(Number(product.stock) || 0))),
-      active: product.active !== false,
-      updatedAt: serverTimestamp(),
-    });
-    return safeId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
-  }
-}
-
-export async function deleteProductFromFirestore(productId: string): Promise<void> {
-  const path = `products/${productId}`;
-  try {
-    await deleteDoc(doc(db, 'products', productId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function createGiftCardInFirestore(
-  rawCode: string,
-  rdsValue: number
-): Promise<void> {
-  const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 32);
-  if (code.length < 3) throw new Error('Gift card code must be at least 3 characters.');
-  const path = `giftCards/${code}`;
-  try {
-    await setDoc(doc(db, 'giftCards', code), {
-      code,
-      rdsValue: Math.max(1, Math.min(50000, Math.floor(Number(rdsValue) || 1))),
-      active: true,
-      redeemedBy: null,
-      redeemedAt: null,
-      createdAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function listGiftCardsForAdmin(): Promise<GiftCard[]> {
-  const path = 'giftCards';
-  try {
-    const snap = await getDocs(query(collection(db, 'giftCards'), limit(30)));
-    return snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        code: String(data.code || d.id),
-        rdsValue: Number(data.rdsValue || 0),
-        active: Boolean(data.active),
-        redeemedBy: data.redeemedBy || null,
-      };
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function listAllOrdersForAdmin(): Promise<Order[]> {
-  const path = 'orders(collectionGroup)';
-  try {
-    const snap = await getDocs(query(collectionGroup(db, 'orders'), limit(40)));
-    return snap.docs
-      .map((d) => {
-        const data = d.data();
-        const createdRaw = data.createdAt;
-        const createdAt =
-          createdRaw && typeof createdRaw.toDate === 'function'
-            ? createdRaw.toDate().toISOString()
-            : new Date().toISOString();
-        return {
-          id: d.id,
-          userId: String(data.userId || ''),
-          items: (data.items || []) as CartItem[],
-          total: Number(data.total || 0),
-          subtotal: typeof data.subtotal === 'number' ? data.subtotal : undefined,
-          rdsUsed: typeof data.rdsUsed === 'number' ? data.rdsUsed : undefined,
-          deliveryLocation:
-            typeof data.deliveryLocation === 'string' ? data.deliveryLocation : undefined,
-          status: (data.status || 'pending') as Order['status'],
-          createdAt,
-        };
-      })
-      .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, path);
-  }
-}
-
-export async function updateOrderStatusInFirestore(
-  userId: string,
-  orderId: string,
-  status: Order['status']
-): Promise<void> {
-  const path = `users/${userId}/orders/${orderId}`;
-  try {
-    await updateDoc(doc(db, 'users', userId, 'orders', orderId), { status });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }

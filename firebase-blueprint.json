@@ -222,9 +222,24 @@
           "description": "Delivery address or coordinates",
           "maxLength": 300
         },
+        "designImageUrl": {
+          "type": "string",
+          "description": "Primary composited design CDN URL uploaded at checkout",
+          "maxLength": 1000
+        },
+        "sourcePhotoUrl": {
+          "type": "string",
+          "description": "Original customer photo CDN URL uploaded at checkout",
+          "maxLength": 1000
+        },
+        "acceptDeadline": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp 1 hour after order creation for dealer acceptance"
+        },
         "status": {
           "type": "string",
-          "enum": ["pending", "processing", "shipped", "delivered", "cancelled"],
+          "enum": ["awaiting_dealer", "pending", "processing", "shipped", "delivered", "cancelled"],
           "description": "Fulfillment status"
         },
         "createdAt": {
@@ -265,6 +280,51 @@
           "type": "string",
           "description": "Optional custom lettering",
           "maxLength": 120
+        },
+        "textColor": {
+          "type": "string",
+          "description": "Custom text hex color",
+          "maxLength": 32
+        },
+        "fontStyle": {
+          "type": "string",
+          "description": "Selected font style preset",
+          "maxLength": 32
+        },
+        "textSize": {
+          "type": "number",
+          "description": "Canvas text pixel size"
+        },
+        "placement": {
+          "type": "string",
+          "enum": ["front", "center", "back"],
+          "description": "Design placement surface"
+        },
+        "photoX": {
+          "type": "number",
+          "description": "Normalized photo X offset"
+        },
+        "photoY": {
+          "type": "number",
+          "description": "Normalized photo Y offset"
+        },
+        "photoScale": {
+          "type": "number",
+          "description": "Photo zoom scale factor"
+        },
+        "photoRotation": {
+          "type": "number",
+          "description": "Photo rotation in degrees"
+        },
+        "designImageUrl": {
+          "type": "string",
+          "description": "Composited design CDN URL uploaded on save",
+          "maxLength": 1000
+        },
+        "sourcePhotoUrl": {
+          "type": "string",
+          "description": "Source uploaded photo CDN URL",
+          "maxLength": 1000
         },
         "createdAt": {
           "type": "string",

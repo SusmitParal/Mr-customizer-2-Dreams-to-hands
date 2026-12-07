@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { auth, googleProvider, setupRecaptcha } from '../firebase';
 import { signInWithPopup, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
 import { Loader2, Chrome, Phone } from 'lucide-react';
@@ -17,6 +17,23 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   const [error, setError] = useState<string | null>(null);
   const recaptchaRef = useRef<ReturnType<typeof setupRecaptcha> | null>(null);
 
+  const resetRecaptcha = () => {
+    if (recaptchaRef.current) {
+      try {
+        recaptchaRef.current.clear();
+      } catch {
+        // Ignore clear error
+      }
+      recaptchaRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      resetRecaptcha();
+    };
+  }, []);
+
   const handleGoogleLogin = async () => {
     setLoading(true);
     setError(null);
@@ -31,24 +48,27 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   };
 
   const formatPhone = (raw: string) => {
-    const cleaned = raw.replace(/\s+/g, '');
-    if (cleaned.startsWith('+')) return cleaned;
+    const cleaned = raw.replace(/\D/g, '');
+    if (raw.trim().startsWith('+')) return `+${cleaned}`;
     if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
-    return cleaned;
+    return cleaned ? `+${cleaned}` : '';
   };
 
   const handleSendOtp = async () => {
     const formatted = formatPhone(phone);
-    if (!formatted) return;
+    if (!formatted || formatted.length < 11) {
+      setError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      if (!recaptchaRef.current) {
-        recaptchaRef.current = setupRecaptcha('recaptcha-container');
-      }
+      resetRecaptcha();
+      recaptchaRef.current = setupRecaptcha('recaptcha-container');
       const result = await signInWithPhoneNumber(auth, formatted, recaptchaRef.current);
       setConfirmationResult(result);
     } catch (err: any) {
+      resetRecaptcha();
       setError(err?.message || 'Failed to send OTP.');
     } finally {
       setLoading(false);
@@ -56,11 +76,12 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
   };
 
   const handleVerifyOtp = async () => {
-    if (!confirmationResult || !otp) return;
+    if (!confirmationResult || !otp.trim()) return;
     setLoading(true);
     setError(null);
     try {
-      await confirmationResult.confirm(otp);
+      await confirmationResult.confirm(otp.trim());
+      resetRecaptcha();
       onAuthSuccess?.();
     } catch {
       setError('Invalid OTP. Please try again.');
@@ -155,6 +176,7 @@ export const Auth: React.FC<AuthProps> = ({ onAuthSuccess }) => {
             {error && <p className="text-red-600 text-center text-xs font-bold">{error}</p>}
             <button
               onClick={() => {
+                resetRecaptcha();
                 setShowPhoneForm(false);
                 setConfirmationResult(null);
                 setError(null);
